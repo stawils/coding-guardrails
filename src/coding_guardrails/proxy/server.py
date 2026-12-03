@@ -22,6 +22,12 @@ logger = logging.getLogger("coding_guardrails.server")
 
 _MAX_BODY = 16 * 1024 * 1024
 
+# SSE comment (not an event) — ignored by every spec-compliant parser, but it
+# is body bytes, so it resets the client's body-idle timer (undici
+# ``UND_ERR_BODY_TIMEOUT`` / pi ``httpIdleTimeoutMs``) while inference is
+# buffered server-side. Emitted once per idle second by ``_wait_future``.
+_SSE_KEEPALIVE = b": keep-alive\n\n"
+
 
 @dataclass
 class _QueueItem:
@@ -271,11 +277,16 @@ class GuardrailProxyServer:
             if is_stream:
                 await self._send_sse_header(writer)
             self._queue.put_nowait(item)
-            result = await self._await_with_disconnect(item, writer)
+            result = await self._await_with_disconnect(item, writer, is_stream)
         else:
             if is_stream:
                 await self._send_sse_header(writer)
-            result = await self._run_handler(body)
+            task = asyncio.get_running_loop().create_task(self._run_handler(body))
+            ok = await self._wait_future(task, writer, heartbeat=is_stream)
+            if not ok:
+                task.cancel()
+                return
+            result = task.result()
 
         if result is None:
             return
@@ -295,17 +306,43 @@ class GuardrailProxyServer:
             await self._send_json(writer, 200, json.dumps(attach_usage(result, self._client)))
 
     async def _await_with_disconnect(
-        self, item: _QueueItem, writer: asyncio.StreamWriter,
+        self, item: _QueueItem, writer: asyncio.StreamWriter, is_stream: bool = False,
     ) -> Any:
-        while not item.future.done():
-            if writer.is_closing():
-                item.cancelled = True
-                return None
-            try:
-                await asyncio.wait_for(asyncio.shield(item.future), timeout=1.0)
-            except asyncio.TimeoutError:
-                continue
+        ok = await self._wait_future(item.future, writer, heartbeat=is_stream)
+        if not ok:
+            item.cancelled = True
+            return None
         return item.future.result()
+
+    async def _wait_future(
+        self, fut: Any, writer: asyncio.StreamWriter, heartbeat: bool, tick: float = 1.0,
+    ) -> bool:
+        """Wait on a future, emitting SSE keep-alive comments each idle tick.
+
+        Clients such as pi (undici) abort a response whose body stays idle for
+        ``httpIdleTimeoutMs`` (default 300 s). Layer 1+2 intentionally buffer
+        the whole response, so a single long inference can idle the body for
+        minutes — the proxy answers with ``UND_ERR_BODY_TIMEOUT`` even though
+        the backend is fine. SSE comment lines are ignored by spec-compliant
+        parsers but are body bytes, which reset the client's idle timer.
+
+        Returns True when the future completed; False when the writer closed
+        first (caller marks the queue item cancelled / abandons the connection).
+        ``tick`` is the poll interval in seconds; tests shorten it to avoid a
+        real-second wait while exercising the same loop.
+        """
+        while not fut.done():
+            if writer.is_closing():
+                return False
+            try:
+                await asyncio.wait_for(asyncio.shield(fut), timeout=tick)
+            except asyncio.TimeoutError:
+                if heartbeat:
+                    try:
+                        await self._write_chunk(writer, _SSE_KEEPALIVE)
+                    except (ConnectionError, OSError):
+                        return False
+        return True
 
     async def _run_handler(self, body: dict[str, Any]) -> Any:
         # Managed backend: ensure the correct GPU model is loaded (VRAM-gate +
@@ -370,16 +407,18 @@ class GuardrailProxyServer:
         writer.write(header.encode())
         await writer.drain()
 
+    async def _write_chunk(self, writer: asyncio.StreamWriter, payload: bytes) -> None:
+        writer.write(f"{len(payload):x}\r\n".encode() + payload + b"\r\n")
+        await writer.drain()
+
     async def _send_sse_body(self, writer: asyncio.StreamWriter, events: list[dict[str, Any]]) -> None:
         for event in events:
             if writer.is_closing():
                 return
             data = f"data: {json.dumps(event)}\n\n".encode()
-            writer.write(f"{len(data):x}\r\n".encode() + data + b"\r\n")
-            await writer.drain()
+            await self._write_chunk(writer, data)
 
-        done = b"data: [DONE]\n\n"
-        writer.write(f"{len(done):x}\r\n".encode() + done + b"\r\n")
+        await self._write_chunk(writer, b"data: [DONE]\n\n")
         writer.write(b"0\r\n\r\n")
         await writer.drain()
 
