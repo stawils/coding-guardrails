@@ -13,11 +13,28 @@ from dataclasses import dataclass
 
 @dataclass(frozen=True)
 class ModelSource:
-    """Where to download a model's GGUF from."""
+    """Where to download a model's GGUF from.
+
+    ``filename`` is the repo-relative path of the **primary** file (the one the
+    server is pointed at) and may contain a subdirectory. ``extra_files`` holds
+    any companion files that must sit next to it: split GGUF shards
+    (``-00001-of-00002`` / ``-00002-of-00002``) and sidecars such as a separate
+    MTP head or vision projector. Both are repo-relative.
+    """
 
     repo_id: str
     filename: str
     license: str = ""
+    extra_files: tuple[str, ...] = ()
+
+    @property
+    def basename(self) -> str:
+        """Filename without any repo subdirectory — what lands on disk."""
+        return self.filename.rsplit("/", 1)[-1]
+
+    def all_files(self) -> tuple[str, ...]:
+        """Every repo-relative file this source needs, primary first."""
+        return (self.filename, *self.extra_files)
 
 
 # Keyed by profile name (must match PROFILES in models/profiles.py).
@@ -134,6 +151,16 @@ class DrafterSource:
 
 
 # Keyed by drafter id (referenced from ModelProfile.drafter).
+# Split GGUF: shard 1 is the model, shard 2 is the 20B n-gram ("engram") table
+# that --lazy-mode reads on demand. Both must sit in the same directory.
+SOURCES["Qwen4-35B-A3B-UD-IQ3_XXS"] = ModelSource(
+    repo_id="unsloth/Qwen4-35B-A3B-GGUF",
+    filename="UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf",
+    license="Apache-2.0",
+    extra_files=("UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00002-of-00002.gguf",),
+)
+
+
 DRAFTERS: dict[str, DrafterSource] = {
     # DSpine for Qwen3.8-27B: 5-layer parallel drafter, 16-token block, reads
     # hidden states from target layers [1,16,31,46,61]. Rides llama.cpp's

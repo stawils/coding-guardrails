@@ -7,7 +7,8 @@ optimized for local inference with llama-server on consumer GPUs.
 
 | Model | Quant | Size | VRAM | Context | Active | Arch | Speed |
 |---|---|---|---|---|---|---|---|
-| **Qwen3.8-27B-pi-adapted** ⭐ default | UD-Q3_K_XL + **pi LoRA** (**DSpine** draft) | 13.76 GB | 18.3 GB | **160K** (q4_0 KV) | 27B | Dense (hybrid) | ~60-63 tok/s |
+| **Qwen4-35B-A3B** (profile `Qwen4-35B-A3B-UD-IQ3_XXS`) ⭐ default | UD-IQ3_XXS (**MTP** head, engram on disk) | 28.73 GB (17.21 + 11.52 engram) | 18.2 GB | **131K** (q8_0 KV) | 3B | MoE (35B total, DeltaNet+QSA) | **86-123 tok/s** decode, 1,460-1,840 tok/s prefill |
+| **Qwen3.8-27B-pi-adapted** (prev default) | UD-Q3_K_XL + **pi LoRA** (**DSpine** draft) | 13.76 GB | 18.3 GB | **160K** (q4_0 KV) | 27B | Dense (hybrid) | ~60-63 tok/s |
 | Qwen3.8-27B (base, no adapter) | UD-Q3_K_XL (**DSpine** draft) | 13.44 GB | 17.8 GB | **120K** (q4_0 KV) | 27B | Dense (hybrid) | **~84 tok/s** |
 | **Qwen3.6-27B** | UD-Q4_K_XL | 17.9 GB | 19.5 GB | **48K** (q8_0 KV) | 27B | Dense (hybrid) | ~20-30 tok/s |
 | **Qwen3.5-9B** | UD-Q4_K_XL (MTP) | 5.7 GB | 18.1 GB | **200K** | 9B | Dense | ~53 tok/s |
@@ -29,8 +30,9 @@ LFM2.5's tool_selection 0/10 is **genuine** (never calls respond()).
 
 | Model | Completion | Accuracy | Run |
 |---|---|---|---|
-| **Inkling-2-Mini (IQ4_NL)** | **150/150 (100%)** | **150/150 (100%)** — best accuracy on record | 2026-11-22_155839Z |
-| **Qwen3.8-27B (default)** | **150/150 (100%)** | **148/150 (99%)** | 2026-08-15_000804Z |
+| **Qwen4-35B-A3B (UD-IQ3_XXS)** ⭐ | **150/150 (100%)** | **150/150 (100%)** — every scenario 5/5, at 3-bit and 2.2x faster than Qwen3.8-27B+DSpine; default since 2026-12-10 | 2026-12-10_075412Z |
+| **Inkling-2-Mini (IQ4_NL)** | **150/150 (100%)** | **150/150 (100%)** | 2026-11-22_155839Z |
+| **Qwen3.8-27B (prev default)** | **150/150 (100%)** | **148/150 (99%)** | 2026-08-15_000804Z |
 | **Qwen3.8-27B + DSpine** | **150/150 (100%)** | **149/150 (99%)** | 2026-11-09_081753Z |
 | **Qwen3.5-9B** | **150/150 (100%)** | 138/150 (92%) | 2026-08-08_142633Z |
 | **Ornith-1.0-9B** | **150/150 (100%)** | **143/150 (95%)** | 2026-08-08_144837Z |
@@ -51,6 +53,7 @@ see the note under the table.
 | Qwen3.8-27B (no drafter, DSpine-era control) | 2026-11-09_084814Z | 3846.6 s (64.1 min) | **1.69x** |
 | Qwen3.8-27B + DSpine, 120K q4_0 | 2026-11-09_101147Z | 2030.7 s (33.8 min) | 0.89x |
 | Qwen3.8-27B + DSpine, 98K q8_0 | 2026-11-09_081753Z | 1781.2 s (29.7 min) | 0.78x |
+| **Qwen4-35B-A3B UD-IQ3_XXS, 131K q8_0** | 2026-12-10_075412Z | **933.5 s (15.6 min)** | 0.41x |
 | **Inkling 2 Mini IQ4_NL** | 2026-11-22_155839Z | **4172.8 s (69.5 min)** | 1.83x |
 | Qwen3.6-27B UD-Q4_K_XL | 2026-08-07_151927Z | 6958.0 s (116.0 min) | — |
 | Ornith-1.0-9B Q8_0 | 2026-08-08_144837Z | 2731.7 s (45.5 min) | — |
@@ -75,9 +78,10 @@ only runs whose profile you can state, or record the config first.
 
 Shared weakness across the smaller models: data-heavy recovery scenarios
 (`data_gap_recovery_extended`, `argument_transformation`, `inconsistent_api_recovery`,
-`grounded_synthesis` score ~0-60% accuracy; LFM2.5 0%). **Qwen3.8-27B closes that
-gap — 100% on all four families** — which is why it is the new default worker
-(128K ctx, MTP speed, vision-capable). Qwen3.5-9B remains the fast 200K fallback.
+`grounded_synthesis` score ~0-60% accuracy; LFM2.5 0%). **Qwen3.8-27B closed that
+gap — 100% on all four families** — and **Qwen4-35B-A3B closed it at 3-bit while
+being 2.2x faster**, which is why Qwen4 is the default worker since 2026-12-10.
+Qwen3.5-9B remains the fast 200K fallback.
 
 
 ## MiniCPM5-2B (Q4_K_M — tiny-tier, 131K context, Apache-2.0)
@@ -242,7 +246,10 @@ $LLAMA \
   73.0 (vs 63.4), DeepSWE 1.1 42.2 (vs 13.3), QwenSWEBench 79.0 (vs 49.3),
   LiveCodeBench v6 90.3, GPQA Diamond 89.2.
 
-## Qwen3.8-27B-pi-adapted (DEFAULT — LoRA over Qwen3.8-27B, 160K context)
+## Qwen3.8-27B-pi-adapted (previous default — LoRA over Qwen3.8-27B, 160K context)
+
+> Was the default from 2026-11-19 to 2026-12-10. **Qwen4-35B-A3B is the default
+> now** (faster and 150/150 on the eval); this profile remains fully supported.
 
 A **319 MB F16 LoRA** over the `Qwen3.8-27B-UD-Q3_K_XL` base, released 2026-11-06 by
 harness-hub and RL-trained (TRL AsyncGRPO, LoRA r=32 alpha=64 on all linear layers,
@@ -382,6 +389,52 @@ $LLAMA \
   Only `ggml-org/Inkling-2-Mini-GGUF` is safe on this pin.
 - Sampling: temp 1.0, top_p 1.0, top_k 0, min_p 0.0 (Unsloth run guide).
 
+## Qwen4-35B-A3B (UD-IQ3_XXS — 131K context, MoE, MTP built in) ⭐ DEFAULT
+
+Default worker since 2026-12-10: **150/150 completion, 150/150 accuracy in
+933.5 s** on the full 150-run Forge eval (`2026-12-10_075412Z`) — every one of
+the 30 scenarios 5/5, 2.18x faster than Qwen3.8-27B+DSpine and 4.47x faster than
+Inkling 2 Mini. The only harness change needed was the reasoning-effort guard.
+
+Released 2026-12-04, Apache-2.0, arch `qwen4exp` (40 layers = 10 blocks of 3 Gated
+DeltaNet + 1 Qwen Sparse Attention; 256 experts, top-8 + 1 shared). Two tables ride
+inside the GGUF: a 20B n-gram "engram" (`per_layer_token_embd`, layer 2) and a 2B
+MTP head — so speculative decoding needs **no drafter file**, unlike the Qwen3.8
+DSpine profiles.
+
+MEASURED 2026-12-09 on this box (RTX 3090 Ti, 131072 ctx, q8_0 KV, `--lazy-mode on`):
+
+| Axis | Result |
+| --- | --- |
+| boot | 30 s; device = 16.9 GB model + 1.86 GB context + 0.37 GB compute |
+| VRAM | 21,812 MiB used on a 3,614 MiB desktop base → 17.77 GiB incremental |
+| decode | 86 tok/s MTP off; 92-123 tok/s with MTP (depth 1 vs 2 inside noise) |
+| prefill | 1,691 / 1,514 / 1,672 tok/s at 4K / 27K / 117K prompts |
+| tool call | held at **104,649** prompt tokens |
+| needle | retrieved at **117,641** prompt tokens |
+| through the proxy | 1.0-2.0 s per turn, usage attached |
+
+Two measured template facts, both now enforced in the proxy: `reasoning_effort:
+"medium"` is **rejected** (HTTP 400) and nesting it inside `chat_template_kwargs`
+**raises** (HTTP 500). The profile declares `reasoning_efforts=("off","low","high",
+"xhigh")` and `handler._sanitize_reasoning_effort` hoists + maps anything else.
+
+Context math: 14.2 MB per 1K tokens at q8_0 (the DeltaNet recurrent state is in
+that figure), so 131K ≈ 1.86 GB and ~170K is this quant's ceiling. A 262K window
+would need a 2-bit build (UD-IQ2_M, top-1 88.0 vs 89.96 here) — not downloaded.
+
+### Qwen4 boot command
+
+```bash
+coding-guardrails server start -m Qwen4-35B-A3B-UD-IQ3_XXS
+# equivalent raw llama-server:
+$LLAMA -m ~/.local/share/coding-guardrails/models/Qwen4-35B-A3B-GGUF/UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf \
+  -c 131072 -ngl 99 --jinja --flash-attn auto -ctk q8_0 -ctv q8_0 -np 1 \
+  --lazy-mode on --spec-type draft-mtp --spec-draft-n-max 2 -ub 128
+# download (two shards — the second is the engram, both must sit together):
+coding-guardrails server download Qwen4-35B-A3B-UD-IQ3_XXS
+```
+
 ### Inkling 2 Mini boot command
 
 ```bash
@@ -394,9 +447,9 @@ $LLAMA \
 # ~40-53 tok/s decode, ~19 GB incremental @98K.
 ```
 
-## Qwen3.5-9B (Default) ⭐
+## Qwen3.5-9B (fast 200K fallback)
 
-- **Default model.** Reliable tool-use, no degenerate loops, consistent clean completion.
+- Reliable tool-use, no degenerate loops, consistent clean completion — the fast 200K fallback.
 - 200K context fits Pi's system prompt + long tool-use sessions
 - MTP draft tensors for ~1.5-2x speedup (~53 tok/s — fastest option)
 - Only 18 GB VRAM — 6 GB headroom, leaves room for other GPU work
@@ -458,7 +511,7 @@ cg server start -m Qwen3.6-27B-UD-Q4_K_XL
 > required (see profile comment). Max measured: 48K. After a GPU driver reset/reboot, 56K-64K may
 > load.
 
-### Qwen3.5-9B (200K context, default) ⭐
+### Qwen3.5-9B (200K context, fast fallback)
 
 ```bash
 llama-server \

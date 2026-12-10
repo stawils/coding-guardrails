@@ -16,23 +16,21 @@ def server_cmd() -> None:
 
 @server_cmd.command("version")
 def _version() -> None:
-    """Show the pinned, installed, and binary-reported versions."""
+    """Show every build flavor's pinned, installed, and binary version."""
     from coding_guardrails.server.version import (
-        PINNED_COMMIT,
-        PINNED_SHORT,
+        BUILDS,
         binary_version,
         installed_commit,
         is_up_to_date,
     )
 
-    click.echo(f"Pinned commit:    {PINNED_SHORT} ({PINNED_COMMIT[:12]}...)")
-    inst = installed_commit()
-    click.echo(f"Checked out:      {inst[:12] if inst else '(not cloned)'}")
-    if inst:
-        flag = "OK" if is_up_to_date() else "MISMATCH"
-        click.echo(f"  matches pin:    {flag}")
-    bv = binary_version()
-    click.echo(f"Binary version:   {bv or '(not built)'}")
+    for name, spec in BUILDS.items():
+        click.echo(f"[{name}] pinned {spec.short} ({spec.repo.rsplit('/', 2)[-2]})")
+        inst = installed_commit(name)
+        click.echo(f"  checked out:  {inst[:12] if inst else '(not cloned)'}")
+        if inst:
+            click.echo(f"  matches pin:  {'OK' if is_up_to_date(name) else 'MISMATCH'}")
+        click.echo(f"  binary:       {binary_version(name) or '(not built)'}")
 
 
 @server_cmd.command("build")
@@ -48,19 +46,36 @@ def _version() -> None:
     type=int,
     help="Parallel build jobs (default: CPU count).",
 )
-def _build(cpu: bool, cuda: bool, jobs: int | None) -> None:
-    """Clone (if needed) and build the pinned llama.cpp."""
+@click.option(
+    "--flavor",
+    "flavor",
+    default=None,
+    help="Build one flavor only (default: every flavor in BUILDS).",
+)
+def _build(cpu: bool, cuda: bool, jobs: int | None, flavor: str | None) -> None:
+    """Clone (if needed) and build the pinned llama.cpp — one flavor or all."""
     from coding_guardrails.server.build import build
+    from coding_guardrails.server.version import BUILDS, get_build
 
     if cpu and cuda:
         raise click.UsageError("--cpu and --cuda are mutually exclusive.")
     force = False if cpu else (True if cuda else None)
     try:
-        path = build(force_cuda=force, jobs=jobs)
-    except Exception as exc:  # noqa: BLE001 - surface as clean CLI error
-        click.secho(f"Build failed: {exc}", fg="red", err=True)
+        flavors = [get_build(flavor).flavor] if flavor else list(BUILDS)
+    except KeyError as exc:
+        raise click.UsageError(str(exc)) from exc
+    failed = False
+    for name in flavors:
+        click.echo(f"Building flavor {name!r} ...")
+        try:
+            path = build(name, force_cuda=force, jobs=jobs)
+        except Exception as exc:  # noqa: BLE001 - surface as clean CLI error
+            click.secho(f"Build failed ({name}): {exc}", fg="red", err=True)
+            failed = True
+            continue
+        click.secho(f"Built: {path}", fg="green")
+    if failed:
         sys.exit(1)
-    click.secho(f"Built: {path}", fg="green")
 
 
 @server_cmd.command("start")
@@ -89,8 +104,10 @@ def _start(
     EXTRA_ARGS are passed verbatim to llama-server (e.g. --temp 0.7).
     """
     from coding_guardrails.server.launcher import start as launch
+    from coding_guardrails.server.launcher import flavor_for_profile_name
 
     try:
+        flavor = flavor_for_profile_name(model_name)
         pid = launch(
             model_name,
             ctx=ctx,
@@ -102,7 +119,7 @@ def _start(
     except (FileNotFoundError, RuntimeError, KeyError) as exc:
         click.secho(str(exc), fg="red", err=True)
         sys.exit(1)
-    click.secho(f"Started pid {pid} on {host}:{port}", fg="green")
+    click.secho(f"Started pid {pid} on {host}:{port} (build flavor: {flavor})", fg="green")
 
     if wait:
         _await_ready(host, port)
@@ -144,18 +161,26 @@ def _stop() -> None:
 
 @server_cmd.command("status")
 def _status() -> None:
-    """Show server + binary state."""
+    """Show server state and every build flavor."""
+    from coding_guardrails.server.launcher import flavor_report
     from coding_guardrails.server.launcher import status as snapshot
 
     s = snapshot()
     click.echo(f"Running:        {'yes' if s.running else 'no'}")
     if s.pid:
         click.echo(f"  pid:          {s.pid}")
-    click.echo(f"Binary present: {'yes' if s.binary_present else 'no'}")
-    if s.binary_version:
-        click.echo(f"  version:      {s.binary_version}")
-    if not s.binary_present:
-        click.secho("  -> run: cg server build", fg="cyan")
+    click.echo("Builds:")
+    rows = flavor_report()
+    for row in rows:
+        mark = "OK" if row["up_to_date"] else ("STALE" if row["installed"] else "-")
+        click.echo(
+            f"  {row['flavor']:<7} pinned {row['pinned']}  checkout {row['installed'] or '(none)':<8} "
+            f"pin {mark:<5} binary "
+            f"{row['binary_version'] or ('(broken)' if row['binary_present'] else '(not built)')}"
+        )
+    missing = [r["flavor"] for r in rows if not r["binary_present"]]
+    if missing:
+        click.secho(f"  -> run: cg server build --flavor {' | '.join(missing)}", fg="cyan")
 
 
 @server_cmd.command("download")

@@ -46,7 +46,7 @@ services:
     command: >
       serve
       --backend-url http://llama-server:8080
-      --model ${MODEL_NAME:-Qwen3.6-35B-A3B-UD-Q3_K_M}
+      --model ${MODEL_NAME:-Qwen4-35B-A3B-UD-IQ3_XXS}
       --port 8081
       --host 0.0.0.0
     depends_on:

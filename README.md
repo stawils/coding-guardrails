@@ -54,14 +54,17 @@ policy. Neither requires rewriting your agent.
 pip install coding-guardrails
 
 coding-guardrails server build                                          # builds cg's llama-server (pinned commit: llama.cpp 0.9.0-dev + DSpine draft support)
-coding-guardrails server start --model Qwen3.8-27B-pi-adapted          # backend on :8080 (default — pi LoRA + DSpine draft, 160K ctx)
+coding-guardrails server start --model Qwen4-35B-A3B-UD-IQ3_XXS        # backend on :8080 (default — MoE 35B/3B-active, MTP, 131K ctx)
 coding-guardrails serve --backend-url http://localhost:8080 \
-  --model Qwen3.8-27B-pi-adapted --port 8081 --context-budget 120000    # proxy on :8081
+  --model Qwen4-35B-A3B-UD-IQ3_XXS --port 8081 --context-budget 110000  # proxy on :8081
 #
+# Default since 2026-12-10: Qwen4-35B-A3B-UD-IQ3_XXS — 150/150 completion,
+# 150/150 accuracy on the 30-scenario eval, 15.6 min wall (2.2x faster than
+# Qwen3.8-27B+DSpine). Two GGUF shards (~29 GB); shard 2 is the n-gram engram.
+# Previous default: Qwen3.8-27B-pi-adapted (319 MB LoRA over Qwen3.8-27B, DSpine
+# draft, 160K ctx) — still supported, profile unchanged.
 # Other tiers: Qwen3.8-27B-UD-Q3_K_XL (base, no adapter), flint-UD-Q3_K_XL,
 # MiniCPM5-2B-Q4_K_M, LFM3-1.7B-Q8_0, Ornith-1.0-9B-Q8_0.
-# The pi-adapted profile is a 319 MB LoRA over the Qwen3.8-27B-UD-Q3_K_XL GGUF
-# (harness-hub, RL-trained inside the pi harness): fewer turns, terser tool calls.
 # Thinking is ON by default; Qwen3.8-27B-pi-adapted-nothink pins it off.
 
 # Point your agent at http://localhost:8081/v1
@@ -78,10 +81,10 @@ decoding, context size) per model — no flag archaeology.
 
 | Flag | Default | What it does |
 |------|---------|--------------|
-| `--auto-no-thinking` | **off** | When ON, plain (no-tool) requests get `enable_thinking=false` forced on the wire. Default flipped to off 2026-11-19: the shipped model is `Qwen3.8-27B-pi-adapted`, whose reasoning is the point, and auto-stripping it from generation calls was surprising. A request can still opt in either way (`chat_template_kwargs.enable_thinking`, `reasoning_effort`). Tool calls always keep thinking on. Turn it back on for token-bound generation workloads. |
+| `--auto-no-thinking` | **off** | When ON, plain (no-tool) requests get `enable_thinking=false` forced on the wire. Default OFF: the shipped default models (`Qwen4-35B-A3B` since 2026-12-10, `Qwen3.8-27B-pi-adapted` before it) reason by design, and auto-stripping thinking from generation calls was surprising. A request can still opt in either way (`chat_template_kwargs.enable_thinking`, `reasoning_effort`). Tool calls always keep thinking on. Turn it back on for token-bound generation workloads. |
 | `--thinking-budget-tokens` | 4096 | Token cap on the reasoning block for plain-path thinking (0 disables). Prevents reasoning from eating `max_tokens` and returning an empty answer; the empty-after-thinking case still retries once with thinking off. |
 | `--reasoning-replay` | `keep-last` | How much model thinking reaches the agent: `keep-last` (thinking in the `reasoning_content` field), `full` (thinking as message content), `none` (observability only). forge ≥0.7.5 defaults to `none` — set this or thinking silently vanishes from responses. |
-| `--context-budget` | 12000 | Layer-1 compaction budget (tokens); `TieredCompact` fires at ~75%. The cliff behind this default is **model-specific**: the base Qwen3.8-27B collapses to prose at ~20–27K prompt tokens (measured 2026-08-31), but the pi-adapted LoRA holds tool calls to at least 98K (measured 2026-11-19: 24/24 backend-direct, 19/20 through the proxy) and ships `context_budget=120000`. Per-model override: `ModelProfile.context_budget`. |
+| `--context-budget` | 12000 | Layer-1 compaction budget (tokens); `TieredCompact` fires at ~75%. The cliff behind this default is **model-specific**: the base Qwen3.8-27B collapses to prose at ~20–27K prompt tokens (measured 2026-08-31), but the pi-adapted LoRA holds tool calls to at least 98K (measured 2026-11-19: 24/24 backend-direct, 19/20 through the proxy), and Qwen4 holds them to 105K with a needle retrieved at 118K (2026-12-09). Per-model override: `ModelProfile.context_budget` — Qwen4 ships 110000, pi-adapted 120000. |
 | `--convergence-nudge-after` | 0 (off) | Experimental finalize-now reminder after N tool-call turns. Measured NOT to fix open-ended task drift — bounded task templates do. |
 
 ## The 15 guardrail rules
@@ -140,14 +143,15 @@ Every number below is from a recorded run — timestamps and run IDs included �
 and the eval is reproducible (`eval/scripts/run_forge_eval.py`, proxy mode).
 
 All numbers are recorded runs on the same local GPU (proxy mode). The
-Qwen3.8-27B row is **v0.26.0** (2026-11-09, shipped profile with the DSpine
-draft model); the rest are the **v0.16.1** re-eval (2026-08-07/08) after the
-respond() fix:
+Qwen4-35B-A3B row is **v0.30.0** (2026-12-10, shipped profile with MTP); the
+Qwen3.8-27B row is **v0.26.0** (2026-11-09, DSpine draft); the rest are the
+**v0.16.1** re-eval (2026-08-07/08) after the respond() fix:
 
 | Model | Completion | Accuracy | Run |
 |---|---|---|---|
+| **Qwen4-35B-A3B (default)** | **150/150 (100%)** | **150/150 (100%)** | `2026-12-10_075412Z` |
 | **Inkling 2 Mini** | **150/150 (100%)** | **150/150 (100%)** | `2026-11-22_155839Z` |
-| **Qwen3.8-27B (default)** | **150/150 (100%)** | **149/150 (99%)** | `2026-11-09_101147Z` |
+| **Qwen3.8-27B (prev default)** | **150/150 (100%)** | **149/150 (99%)** | `2026-11-09_101147Z` |
 | Qwen3.5-9B | **150/150 (100%)** | 138/150 (92%) | `2026-08-08_142633Z` |
 | Ornith-1.0-9B | **150/150 (100%)** | **143/150 (95%)** | `2026-08-08_144837Z` |
 | Qwen3.6-27B | **149/150 (99.3%)** | 141/150 (94%) | `2026-08-07_151927Z` |
@@ -163,23 +167,25 @@ run can complete and be wrong (the accuracy gap) or fail to complete at all
 
 **Known weaknesses, stated plainly:**
 
-- **Data-heavy recovery was weak across every model — until Qwen3.8-27B and
-  Inkling 2 Mini.** The
+- **Data-heavy recovery was weak across every model — until Qwen3.8-27B,
+  Qwen4-35B-A3B and Inkling 2 Mini.** The
   `data_gap_recovery_extended`, `argument_transformation`,
   `inconsistent_api_recovery`, and `grounded_synthesis` scenarios scored 0-60%
   accuracy on Qwen3.5-9B, Ornith, and Qwen3.6-27B alike, and 0% on LFM2.5.
-  Qwen3.8-27B is the first model we measured that **closes that gap: 100% on
-  all four families** — which is why it is now the default worker. Multi-source
-  synthesis into a precise report is still frontier-hard for anything smaller.
+  Qwen3.8-27B closed that gap (100% on all four families), and
+  **Qwen4-35B-A3B closed it at 3-bit while being 2.2x faster** — every one of
+  the 30 scenarios 5/5 in 15.6 min, which is why it is now the default worker.
+  Multi-source synthesis into a precise report is still frontier-hard for
+  anything smaller.
 - **LFM2.5-2.6B is genuinely not suited to agentic coding** — its 0/10 on
   `tool_selection` is real (it never calls the terminal tool; the proxy log
   shows zero terminal calls across all runs), matching the model card's own
   caveat. Use it for bounded, structured tasks or not at all.
-- **Completion ≈100% ≠ correctness** — except for Qwen3.8-27B (100% / 99%) and
-  Inkling 2 Mini (100% / 100%). For every other model we measured, the
-  correctness ceiling is 92-95%. Inkling is the only model here that closed
-  both gaps at once — at **2x the wall time** (69.5 min vs 33.8 min), so it is
-  an accuracy pick, not a throughput pick.
+- **Completion ≈100% ≠ correctness** — except for Qwen4-35B-A3B (100% / 100%),
+  Qwen3.8-27B (100% / 99%) and Inkling 2 Mini (100% / 100%). For every other
+  model we measured, the correctness ceiling is 92-95%. Qwen4 is the first model
+  here that closed both gaps **without** a wall-time penalty: 15.6 min vs
+  33.8 min for Qwen3.8-27B+DSpine and 69.5 min for Inkling.
 
 ### We measure ourselves too — the respond() bug
 
@@ -214,7 +220,8 @@ defaults, boot flags, VRAM requirements, and context limits per GGUF.
 
 | Model | Size | VRAM | Context | Speed | Eval | When to use |
 |---|---|---|---|---|---|---|
-| **Qwen3.8-27B** ⭐ | 13.44 GB | 17.8 GB | **120K** | **~84 tok/s** (DSpine) | **100% / 99% acc** | **Default.** Best measured agent on the harness; vision-capable |
+| **Qwen4-35B-A3B** ⭐ | 28.73 GB (2 shards) | 18.2 GB | **131K** | **86-123 tok/s** (MTP), 1,460-1,840 tok/s prefill | **100% / 100% acc** | **Default.** MoE 35B/3B-active, DeltaNet+QSA, engram on disk — fastest perfect run on the harness (15.6 min) |
+| **Qwen3.8-27B** | 13.44 GB | 17.8 GB | **120K** | **~84 tok/s** (DSpine) | **100% / 99% acc** | Previous default; vision-capable, dirt-cheap KV at long ctx |
 | **Qwen3.5-9B** | 5.7 GB | 18 GB | 200K | ~53 tok/s (MTP) | 100% / 92% acc | Fast fallback; longest context (200K) |
 | **Ornith-1.0-9B** | 9.5 GB | 18 GB | 200K | ~50 tok/s | 100% / **95% acc** | Best 9B accuracy; reasoning model |
 | **Qwen3.6-27B** | 17.9 GB | 19.5 GB | **48K** | ~20-30 tok/s | 99.3% / 94% acc | Highest capability when 48K suffices |
@@ -223,9 +230,10 @@ defaults, boot flags, VRAM requirements, and context limits per GGUF.
 | **Inkling 2 Mini** | 17.63 GB | 19.0 GB | **98K** | ~40-53 tok/s | **100% / 100% acc** | Best measured accuracy; looped MoE (12 of 24 layers run 3x), 1M-native window. ~2x slower than Qwen3.8-27B; quality drops outside English; vision needs an mmproj cg does not fetch |
 | **MiniCPM5-2B** | 1.56 GB | ~3.0 GB | **131K** | ~182 tok/s | 100% / 85% acc | Fastest edge tier; replaces LFM2.5 (better tool-select) |
 
-### Speculative decoding: DSpine (why the default got ~2x faster)
+### Speculative decoding: DSpine (why Qwen3.8-27B got ~2x faster)
 
-The Qwen3.8-27B default ships a draft model. [DSpine](https://arxiv.org/abs/2609.36173)
+The Qwen3.8-27B profile ships a draft model (Qwen4 needs no drafter — its MTP
+head is inside the GGUF). [DSpine](https://arxiv.org/abs/2609.36173)
 (Tencent Hunyuan) is a five-layer parallel drafter that reads hidden states from
 five target layers, drafts a 16-token block, and injects each position's predicted
 predecessor code into its successor at every layer. It rides llama.cpp's existing
@@ -301,11 +309,12 @@ down.
   256`) is sized to fit the fragmented state, not the ideal one.
 - **24 GB VRAM is the practical ceiling.** Qwen3.6-27B is capped at 48K
   context (56K+ needs a single KV allocation the fragmented allocator can't
-  provide). Qwen3.8-27B (UD-Q3_K_XL + q4_0 KV + DSpine draft) runs **120K on
-  the same card** (128K at 3 drafted tokens) — its hybrid architecture keeps
-  the KV cache cheap. 200K context is still only realistic for the 9B-class
-  models. A speculative drafter also costs ~150 MB of recurrent state per
-  drafted token, which comes out of that same budget.
+  provide). Qwen4-35B-A3B (UD-IQ3_XXS, q8_0 KV, MTP) runs **131K on the same
+  card**, and Qwen3.8-27B (UD-Q3_K_XL + q4_0 KV + DSpine draft) runs **120K**
+  (128K at 3 drafted tokens). Their hybrid architectures keep the KV cache
+  cheap. 200K context is still only realistic for the 9B-class models. A
+  speculative drafter also costs ~150 MB of recurrent state per drafted token,
+  which comes out of that same budget.
 - **Local models are local models.** The eval tables above are the honest
   picture: excellent at tool plumbing, weak at multi-source synthesis.
 - **The lint gate runs on every edited file.** If you don't lint your code,
@@ -322,7 +331,7 @@ limits; workspace root for path safety; secret patterns. Full reference in
 
 ```bash
 source .venv/bin/activate
-pytest tests/unit/ -q          # 810 tests (~25s)
+pytest tests/unit/ -q          # 887 tests (~26s)
 python eval/scripts/run_forge_eval.py --mode proxy --runs 5   # the eval behind the tables above
 ```
 

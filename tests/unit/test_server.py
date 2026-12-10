@@ -37,7 +37,7 @@ class TestPaths:
         assert paths.models_dir() == root / "models"
         assert paths.pid_file() == root / "run" / "llama-server.pid"
         assert paths.log_file() == root / "run" / "llama-server.log"
-        assert paths.pin_file() == root / "llama.cpp.pin"
+        assert paths.pin_file() == root / "llama.cpp.main.pin"
 
 
 # ───────────────────────── version ─────────────────────────
@@ -48,6 +48,22 @@ class TestVersion:
         # a git SHA is 40 hex chars
         assert len(version.PINNED_COMMIT) == 40
         int(version.PINNED_COMMIT, 16)  # raises if not hex
+
+    def test_every_build_flavor_pins_a_full_sha(self):
+        for name, spec in version.BUILDS.items():
+            assert len(spec.commit) == 40, name
+            int(spec.commit, 16)  # raises if not hex
+            assert spec.repo.endswith("llama.cpp.git"), name
+            assert spec.flavor == name
+
+    def test_main_is_the_default_flavor(self):
+        assert version.DEFAULT_FLAVOR == "main"
+        assert version.get_build() is version.BUILDS["main"]
+        assert version.get_build("dspine") is version.BUILDS["dspine"]
+
+    def test_unknown_flavor_names_the_known_ones(self):
+        with pytest.raises(KeyError, match="dspine"):
+            version.get_build("nope")
 
     def test_installed_commit_no_checkout(self, monkeypatch, tmp_path):
         monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
@@ -129,7 +145,7 @@ class TestBuildArgv:
     def test_includes_profile_boot_flags(self, monkeypatch, tmp_path):
         monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
         # point binary + model at fake paths
-        monkeypatch.setattr(launcher, "binary_path", lambda: Path("/fake/llama-server"))
+        monkeypatch.setattr(launcher, "binary_path", lambda flavor="main": Path("/fake/llama-server"))
         gguf = tmp_path / "m.gguf"
         gguf.write_bytes(b"x")
         argv = launcher.build_argv(
@@ -172,6 +188,24 @@ class TestBuildArgv:
         monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
         with pytest.raises(KeyError):
             launcher.build_argv("nope", model_path=tmp_path / "m.gguf")
+
+    def test_binary_comes_from_the_profiles_flavor(self, monkeypatch, tmp_path):
+        """A dspine profile launches the dspine binary, a stock one the main one."""
+        monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+        gguf = tmp_path / "m.gguf"
+        gguf.write_bytes(b"x")
+        root = tmp_path / "coding-guardrails"
+
+        main_argv = launcher.build_argv("Inkling-2-Mini-IQ4_NL", model_path=gguf)
+        dspine_argv = launcher.build_argv("Qwen3.8-27B-UD-Q3_K_XL", model_path=gguf)
+
+        assert main_argv[0] == str(root / "llama.cpp/build/bin/llama-server")
+        assert dspine_argv[0] == str(root / "llama.cpp-dspine/build/bin/llama-server")
+
+    def test_flavor_for_unknown_profile_raises(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+        with pytest.raises(KeyError):
+            launcher.flavor_for_profile_name("nope")
 
 
 class TestDrafterArgv:
@@ -354,7 +388,7 @@ class TestLauncherLifecycle:
         """Full path: model in cg cache → resolve + start + stop."""
         monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
         fake = self._fake_binary(tmp_path)
-        monkeypatch.setattr(launcher, "binary_path", lambda: fake)
+        monkeypatch.setattr(launcher, "binary_path", lambda flavor="main": fake)
 
         name = "gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf"
         gguf = paths.models_dir() / "gemma-4-26B-A4B-it-qat-GGUF" / name
@@ -380,7 +414,7 @@ class TestLauncherLifecycle:
     def test_double_start_rejected(self, monkeypatch, tmp_path):
         monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
         fake = self._fake_binary(tmp_path)
-        monkeypatch.setattr(launcher, "binary_path", lambda: fake)
+        monkeypatch.setattr(launcher, "binary_path", lambda flavor="main": fake)
         name = "gemma-4-26B-A4B-it-qat-UD-Q4_K_XL.gguf"
         gguf = paths.models_dir() / "gemma-4-26B-A4B-it-qat-GGUF" / name
         gguf.parent.mkdir(parents=True)
@@ -403,6 +437,15 @@ class TestLauncherLifecycle:
         with pytest.raises(FileNotFoundError, match="not built"):
             launcher.start("gemma-4-26B-A4B-it-qat-UD-Q4_K_XL", ctx=64, ngl=1)
 
+    def test_missing_flavor_binary_names_the_build_command(self, monkeypatch, tmp_path):
+        """A dspine profile on a main-only install fails loudly, not silently."""
+        monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+        gguf = paths.models_dir() / "Qwen3.8-27B-GGUF" / "Qwen3.8-27B-UD-Q3_K_XL.gguf"
+        gguf.parent.mkdir(parents=True)
+        gguf.write_bytes(b"x")
+        with pytest.raises(FileNotFoundError, match="cg server build --flavor dspine"):
+            launcher.start("Qwen3.8-27B-UD-Q3_K_XL", ctx=64, ngl=1)
+
 
 # ───────────────────────── build ─────────────────────────
 
@@ -424,37 +467,129 @@ class TestBuild:
         # Just assert it returns a bool (detection is environment-dependent)
         assert isinstance(build._detect_cuda(), bool)
 
+    def test_cuda_compiler_resolved_without_a_toolkit_on_path(
+        self, monkeypatch, tmp_path
+    ):
+        """A bare PATH (systemd/CI) must not hide an installed nvcc."""
+        monkeypatch.setattr(build.shutil, "which", lambda name: None)
+        (tmp_path / "cuda").mkdir()
+        (tmp_path / "cuda" / "bin").mkdir()
+        nvcc = tmp_path / "cuda" / "bin" / "nvcc"
+        nvcc.write_text("#!/bin/sh\n")
+        assert build._cuda_compiler(root=tmp_path) == nvcc
+
+    def test_cuda_compiler_prefers_path(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(
+            build.shutil, "which", lambda name: "/opt/nvcc/bin/nvcc" if name == "nvcc" else None
+        )
+        assert build._cuda_compiler(root=tmp_path) == Path("/opt/nvcc/bin/nvcc")
+
+    def test_cuda_compiler_absent(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(build.shutil, "which", lambda name: None)
+        assert build._cuda_compiler(root=tmp_path) is None
+
     def test_clone_or_update_init_then_checkout(self, monkeypatch, tmp_path):
         """Clone path: git init → add remote → fetch pin → checkout FETCH_HEAD."""
         monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
         calls: list[list[str]] = []
         monkeypatch.setattr(build.subprocess, "run", lambda cmd, **kw: calls.append(cmd) or _ok())
         src = paths.source_dir()
-        build._clone_or_update(src)
+        build._clone_or_update(src, version.get_build("main"))
         joined = [" ".join(c) for c in calls]
         assert any("git init" in j for j in joined)
         assert any("remote add origin" in j for j in joined)
         assert any("fetch --depth 1" in j and version.PINNED_COMMIT in j for j in joined)
         assert any("checkout FETCH_HEAD" in j for j in joined)
 
-    def test_pin_repo_is_the_fetch_origin(self):
-        """The build fetches from the pin's repo — currently the DSpine fork."""
-        assert build.REPO_URL == version.PINNED_REPO
-        assert version.PINNED_REPO.endswith("llama.cpp.git")
+    def test_each_flavor_fetches_from_its_own_repo(self):
+        """Each flavor carries its repo; the fetch origin follows the flavor."""
+        assert version.BUILDS["main"].repo != version.BUILDS["dspine"].repo
+        assert version.PINNED_REPO == version.BUILDS["main"].repo
 
     def test_existing_checkout_origin_is_repointed(self, monkeypatch, tmp_path):
         """A checkout cloned from ggml-org must follow the pin to the fork."""
         monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
-        src = paths.source_dir()
+        src = paths.source_dir("dspine")
         (src / ".git").mkdir(parents=True)
         calls: list[list[str]] = []
         monkeypatch.setattr(build.subprocess, "run", lambda cmd, **kw: calls.append(cmd) or _ok())
-        build._clone_or_update(src)
+        spec = version.get_build("dspine")
+        build._clone_or_update(src, spec)
         joined = [" ".join(c) for c in calls]
-        assert any(
-            j.endswith(f"remote set-url origin {version.PINNED_REPO}") for j in joined
-        ), joined
-        assert any(version.PINNED_COMMIT in j and "fetch" in j for j in joined)
+        assert any(j.endswith(f"remote set-url origin {spec.repo}") for j in joined), joined
+        assert any(spec.commit in j and "fetch" in j for j in joined), joined
+
+
+class TestSplitGgufSources:
+    """Multi-file sources: split shards / sidecars must all be fetched."""
+
+    PROFILE = "Qwen4-35B-A3B-UD-IQ3_XXS"
+
+    def test_source_lists_every_shard(self):
+        src = sources.get_source(self.PROFILE)
+        assert src is not None
+        files = src.all_files()
+        assert len(files) == 2
+        assert files[0].endswith("-00001-of-00002.gguf")
+        assert files[1].endswith("-00002-of-00002.gguf")
+        assert src.basename == src.filename.rsplit("/", 1)[-1]
+
+    def test_target_path_keeps_the_repo_subdirectory(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+        path = download.target_path(self.PROFILE)
+        assert path == (
+            tmp_path / "coding-guardrails" / "models" / "Qwen4-35B-A3B-GGUF"
+            / "UD-IQ3_XXS" / "Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf"
+        )
+
+    def test_download_fetches_shards_into_one_directory(self, monkeypatch, tmp_path):
+        monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+        fetched: list[tuple[str, str, str]] = []
+
+        def fake_fetch(repo_id, filename, dest):
+            fetched.append((repo_id, filename, str(dest)))
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            dest.write_bytes(b"x")
+            return dest
+
+        monkeypatch.setattr(download, "_fetch", fake_fetch)
+        primary = download.download(self.PROFILE)
+
+        assert len(fetched) == 2, fetched
+        assert {Path(f[2]).parent for f in fetched} == {primary.parent}
+        assert primary.name.endswith("-00001-of-00002.gguf")
+
+    def test_registry_searches_by_basename(self, monkeypatch, tmp_path):
+        """A repo-relative filename must still resolve via rglob."""
+        monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+        target = download.target_path(self.PROFILE)
+        target.parent.mkdir(parents=True)
+        target.write_bytes(b"x")
+        monkeypatch.setattr(registry, "FALLBACK_CACHE_DIRS", [])
+        assert registry.find_model(self.PROFILE) == target
+
+
+class TestQwen4Profile:
+    PROFILE = "Qwen4-35B-A3B-UD-IQ3_XXS"
+
+    def test_loads_on_the_stock_upstream_build(self):
+        assert get_profile(self.PROFILE).llama_build == "main"
+
+    def test_context_and_budget(self):
+        p = get_profile(self.PROFILE)
+        assert p.context_tokens == 131072
+        assert p.context_budget is not None and p.context_budget < p.context_tokens
+
+    def test_boot_flags_keep_the_engram_lazy_and_mtp_on(self):
+        flags = get_profile(self.PROFILE).boot_flags
+        assert flags[flags.index("--lazy-mode") + 1] == "on"
+        assert "--spec-type" in flags and "draft-mtp" in flags
+        assert "-ctk" in flags and "q8_0" in flags
+
+    def test_declares_the_levels_its_template_accepts(self):
+        assert get_profile(self.PROFILE).reasoning_efforts == (
+            "off", "low", "high", "xhigh",
+        )
 
 
 class TestDownload:

@@ -1,5 +1,33 @@
 # Session History
 
+## 2026-12-10 — v0.30.0: Qwen4-35B-A3B becomes the default; 150/150 at 3-bit in 15.6 min
+
+- **New profile `Qwen4-35B-A3B-UD-IQ3_XXS`** — MoE 35B total / 3B active (Apache-2.0,
+  arch `qwen4exp`): 10 blocks of 3 Gated DeltaNet + 1 Qwen Sparse Attention, 256 experts
+  top-8 + shared. A 20B n-gram "engram" (`per_layer_token_embd`) and a 2B MTP head ride
+  inside the GGUF, so speculative decoding needs **no drafter file**. Two shards
+  (17.21 GB weights + 11.52 GB engram) must live in the same directory.
+- **Multi-file GGUF support** in `server/sources.py` / `server/download.py`
+  (`extra_files`, `all_files()`, `basename`), and `models/registry.py` now matches
+  `find_model` on basename — a repo-relative path never matched `rglob`.
+- **`reasoning_effort` guard** in `proxy/handler.py`: a profile declares
+  `reasoning_efforts`; a value nested in `chat_template_kwargs` is hoisted to the top
+  level and `medium` is mapped to `high`. Qwen4's template 400s on `medium` and 500s on
+  the nested form — both were fatal before this.
+- **Default switched** from `Qwen3.8-27B-pi-adapted` to `Qwen4-35B-A3B-UD-IQ3_XXS` in
+  `cg up`/`cg serve` (the `cli.py` fallback) and `list_profiles()` ordering. The systemd
+  unit now starts Qwen4. pi's `models.json` advertises it and `settings.json`
+  `enabledModels` lists it.
+- **Measured 2026-12-09/10 on this box** (RTX 3090 Ti, 131072 ctx, q8_0 KV,
+  `--lazy-mode on`): boot 30 s; device 16.9 GB model + 1.86 GB context + 0.37 GB compute
+  (21,812 MiB used, 17.77 GiB incremental); decode 86 tok/s MTP-off, 92-123 with MTP;
+  prefill 1,460-1,840 tok/s; tool call held at 104,649 prompt tokens; needle retrieved at
+  117,641. Full 150-run Forge eval through the proxy: **150/150 completion, 150/150
+  accuracy, 933.5 s** (`eval/runs/2026-12-10_075412Z`) — every scenario 5/5, 2.18x faster
+  than Qwen3.8-27B+DSpine and 4.47x faster than Inkling 2 Mini.
+- Rejected the 2-bit 262K rung (UD-IQ2_M): IQ3_XXS already holds 131K with better
+  top-1 (89.96 vs 88.00), and 262K needed a KV block this quant cannot afford. 887 tests.
+
 ## 2026-11-19 — Qwen3.8-27B-pi-adapted (LoRA) becomes the default; thinking-on; 160K context
 
 - **New profile `Qwen3.8-27B-pi-adapted`** — the pi-adapted LoRA from harness-hub

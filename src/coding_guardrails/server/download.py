@@ -75,6 +75,27 @@ def target_path(profile_name: str) -> Path:
     return models_dir() / src.repo_id.split("/")[-1] / src.filename
 
 
+def _download_all(profile_name: str) -> Path:
+    """Fetch every file a source declares, returning the primary's path.
+
+    Split GGUFs (``-0000N-of-0000M``) and sidecars are fetched next to the
+    primary file; llama-server opens the first shard and expects the rest in
+    the same directory.
+    """
+    src = get_source(profile_name)
+    if src is None:
+        raise KeyError(f"no download source registered for {profile_name!r}.")
+    root = models_dir() / src.repo_id.split("/")[-1]
+    primary: Path | None = None
+    for relpath in src.all_files():
+        dest = root / relpath
+        _fetch(src.repo_id, relpath, dest)
+        if primary is None:
+            primary = dest
+    assert primary is not None
+    return primary
+
+
 def lora_target_path(lora_id: str) -> Path:
     """Where a LoRA adapter GGUF will live in the cg cache."""
     from coding_guardrails.server.sources import get_lora
@@ -123,4 +144,4 @@ def download(profile_name: str) -> Path:
         download_drafter(profile.drafter)
     if profile is not None and getattr(profile, "lora", None):
         download_lora(profile.lora)
-    return _fetch(src.repo_id, src.filename, target_path(profile_name))
+    return _download_all(profile_name)

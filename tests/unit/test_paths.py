@@ -127,6 +127,34 @@ class TestPinFile:
     """Tests for pin_file() function."""
 
     def test_pin_file_composed_from_data_dir(self, fake_home) -> None:
-        """pin_file() = data_dir() / 'llama.cpp.pin'."""
-        expected = Path("/fake/home/.local/share/coding-guardrails/llama.cpp.pin")
+        """pin_file() = data_dir() / 'llama.cpp.<flavor>.pin'."""
+        expected = Path("/fake/home/.local/share/coding-guardrails/llama.cpp.main.pin")
         assert pin_file() == expected
+
+    def test_pin_file_is_per_flavor(self, fake_home) -> None:
+        """Two flavors never share a pin record."""
+        assert pin_file("dspine").name == "llama.cpp.dspine.pin"
+        assert pin_file("dspine") != pin_file("main")
+
+
+class TestBuildFlavors:
+    """Each llama.cpp build flavor owns its own checkout, build dir and pin."""
+
+    def test_main_keeps_the_original_paths(self, fake_home) -> None:
+        """"main" stays at llama.cpp/ so existing installs are untouched."""
+        root = Path("/fake/home/.local/share/coding-guardrails")
+        assert source_dir("main") == root / "llama.cpp"
+        assert source_dir() == source_dir("main")
+
+    def test_other_flavors_get_a_sibling_tree(self, fake_home) -> None:
+        """"dspine" lives at llama.cpp-dspine/ next to the main tree."""
+        root = Path("/fake/home/.local/share/coding-guardrails")
+        assert source_dir("dspine") == root / "llama.cpp-dspine"
+        assert build_dir("dspine") == root / "llama.cpp-dspine" / "build"
+        assert binary_path("dspine") == (
+            root / "llama.cpp-dspine" / "build" / "bin" / "llama-server"
+        )
+
+    def test_flavors_do_not_share_a_binary(self, fake_home) -> None:
+        """A rebuild of one flavor cannot overwrite the other's binary."""
+        assert binary_path("main") != binary_path("dspine")

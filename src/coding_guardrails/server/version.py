@@ -1,54 +1,105 @@
-"""Pinned llama.cpp version.
+"""Pinned llama.cpp builds ("flavors").
 
-The pin is chosen to include the Gemma 4 specialized tool-call parser
-(llama.cpp #21418, #21704). Older builds (including LM Studio's bundled
-binary) corrupt complex/nested JSON tool-call arguments -- see issue #21680.
+Two model classes need two different llama.cpp trees, because one of them needs
+a patch that is not upstream yet:
 
-Updating the pin: bump PINNED_COMMIT to a newer commit, confirm the desired
-fix commits are ancestors, then ``cg server build`` re-checks out and rebuilds.
+* ``main``   — upstream ggml-org master. Loads Qwen4 (``qwen4exp``), Inkling 2
+  Mini, Flint, LFM3, Gemma 4, Qwen3.5/3.6/3.8 … everything stock llama.cpp
+  knows.
+* ``dspine`` — the Ajay9o9 fork: ggml-org master 2026-11-21 **plus** the DSpine
+  speculative-decoding commit (Tencent Hunyuan, arXiv 2609.36173). Required by
+  the Qwen3.8-27B profiles, whose ``--spec-type draft-dflash`` exists only
+  there. It predates Qwen4, so it cannot load Qwen4.
+
+A model profile names its flavor (``ModelProfile.llama_build``); the launcher
+picks the matching binary. Bumping one flavor never touches the other.
+
+Updating a flavor: bump its ``commit``, confirm the desired fix commits are
+ancestors, then ``cg server build --flavor <name>`` re-checks out and rebuilds.
 """
 
 from __future__ import annotations
 
 import logging
 import subprocess
+from dataclasses import dataclass
 
 from coding_guardrails.server.paths import binary_path, source_dir
 
 logger = logging.getLogger("coding_guardrails.server.version")
 
-#: Upstream repo the pin is fetched from. Currently a **fork**: DSpine
-#: speculative decoding (Tencent Hunyuan, arXiv 2609.36173) is not upstream
-#: yet. The fork's `dspine` branch is ggml-org master + exactly one commit
-#: (`dflash : add DSpine draft model support`, 474 lines: gguf tensor names,
-#: the code-bridge graph, and the serial last-write refinement in
-#: src/models/dflash.cpp — no network/shell/file-write additions).
-#: Switch back to https://github.com/ggml-org/llama.cpp.git once upstream
-#: lands DSpine; the only thing cg depends on is that commit being an ancestor.
-PINNED_REPO = "https://github.com/Ajay9o9/llama.cpp.git"
 
-#: Exact commit cg builds against. ggml-org master 0.9.0-dev (2026-11-21) +
-#: the DSpine commit. Keeps everything the previous pin carried (gemma-4
-#: tool-call fix, qwen35/flint/lfm3 archs, DSpine draft support) and adds the
-#: `inkling2_loop` architecture (Inkling 2 Mini, upstream #32694 @ b12600 —
-#: verified an ancestor of this branch, so no fork work was needed).
-#: Build 2026-11-22.
-#:
-#: Still missing upstream #32704 (`inkling2_loop` re-shares the loop slots
-#: after the NVFP4 scale pass, merged as 690b87d — 10 commits ahead of this
-#: branch). That bug affects **Unsloth NVFP4 quants only**: their passes 2-3
-#: run the experts unscaled and the output is gibberish (PPL ~168 vs 8.5)
-#: while still loading and generating at normal speed. ggml-org quants are
-#: unaffected (PPL 7.6931 before and after), so Inkling 2 Mini must be served
-#: from `ggml-org/Inkling-2-Mini-GGUF` on this pin. Bump past 690b87d (or to
-#: ggml-org itself once DSpine PR #31941 merges) to unlock the UD quants.
-PINNED_COMMIT = "4703b7d6ffc3a5978f9b6956ad2420052e172f8b"
-PINNED_SHORT = "4703b7d6"
+@dataclass(frozen=True)
+class BuildSpec:
+    """One llama.cpp source tree + commit that cg can build."""
+
+    flavor: str
+    repo: str
+    commit: str
+    note: str
+
+    @property
+    def short(self) -> str:
+        return self.commit[:8]
 
 
-def installed_commit() -> str | None:
-    """Full SHA the checked-out source is at, or None if not a checkout."""
-    src = source_dir()
+#: Every flavor cg builds. Keyed by ``ModelProfile.llama_build``.
+BUILDS: dict[str, BuildSpec] = {
+    "main": BuildSpec(
+        flavor="main",
+        repo="https://github.com/ggml-org/llama.cpp.git",
+        commit="74e7f44650e264c311e777cd894e24f9847dc050",
+        note=(
+            "ggml-org master at the Qwen4 merge (#33626, 2026-12-03). Carries "
+            "every arch cg serves (gemma-4 tool-call fix, qwen35/flint/lfm3, "
+            "inkling2_loop incl. the #32704 NVFP4 fix, qwen4exp) and the "
+            "qwen3_coder tool parser update Qwen4's XML args rely on. No "
+            "DSpine: use the 'dspine' flavor for Qwen3.8-27B."
+        ),
+    ),
+    "dspine": BuildSpec(
+        flavor="dspine",
+        repo="https://github.com/Ajay9o9/llama.cpp.git",
+        commit="4703b7d6ffc3a5978f9b6956ad2420052e172f8b",
+        note=(
+            "ggml-org master 0.9.0-dev (2026-11-21) + the DSpine commit "
+            "(`dflash : add DSpine draft model support`, 474 lines: gguf "
+            "tensor names, the code-bridge graph, the serial last-write "
+            "refinement in src/models/dflash.cpp — no network/shell/file-write "
+            "additions). Upstream PR #31941 is still open; delete this flavor "
+            "the day it merges. Predates Qwen4 (#33626) by ~2 weeks."
+        ),
+    ),
+}
+
+#: Flavor used when a caller does not name one.
+DEFAULT_FLAVOR = "main"
+
+
+def get_build(flavor: str | None = None) -> BuildSpec:
+    """Look up a build spec, defaulting to ``main``.
+
+    Raises:
+        KeyError: unknown flavor (the message lists the valid ones).
+    """
+    name = flavor or DEFAULT_FLAVOR
+    spec = BUILDS.get(name)
+    if spec is None:
+        raise KeyError(
+            f"unknown llama.cpp build flavor {name!r}; known: {sorted(BUILDS)}"
+        )
+    return spec
+
+
+# Back-compat: the default flavor's pin, for callers that predate flavors.
+PINNED_REPO = BUILDS[DEFAULT_FLAVOR].repo
+PINNED_COMMIT = BUILDS[DEFAULT_FLAVOR].commit
+PINNED_SHORT = BUILDS[DEFAULT_FLAVOR].short
+
+
+def installed_commit(flavor: str | None = None) -> str | None:
+    """Full SHA the flavor's checkout is at, or None if not a checkout."""
+    src = source_dir(flavor or DEFAULT_FLAVOR)
     if not (src / ".git").exists():
         return None
     try:
@@ -68,12 +119,12 @@ def installed_commit() -> str | None:
         return None
 
 
-def binary_version() -> str | None:
-    """Version string the compiled binary reports, or None if missing/broken.
+def binary_version(flavor: str | None = None) -> str | None:
+    """Version string the flavor's compiled binary reports, or None.
 
     llama-server prints a line like ``version: 9284 (afcda09d1)``.
     """
-    binary = binary_path()
+    binary = binary_path(flavor or DEFAULT_FLAVOR)
     if not binary.exists():
         return None
     try:
@@ -89,10 +140,15 @@ def binary_version() -> str | None:
     for line in text.splitlines():
         if line.lower().startswith("version:"):
             return line.split(":", 1)[1].strip()
+    # A loader error ("error while loading shared libraries") means the binary
+    # exists but cannot run -- report that as broken, not as a version string.
+    if "error while loading" in text or "cannot open shared object" in text:
+        logger.warning("binary at %s is present but cannot run: %s", binary, text.strip()[:200])
+        return None
     return text.strip()[:120] or None
 
 
-def is_up_to_date() -> bool:
-    """True if the source checkout matches the pinned commit."""
-    commit = installed_commit()
-    return commit is not None and commit.startswith(PINNED_COMMIT)
+def is_up_to_date(flavor: str | None = None) -> bool:
+    """True if the flavor's checkout matches that flavor's pinned commit."""
+    commit = installed_commit(flavor)
+    return commit is not None and commit.startswith(get_build(flavor).commit)

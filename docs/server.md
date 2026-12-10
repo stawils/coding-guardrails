@@ -38,17 +38,17 @@ coding-guardrails server stop       # SIGTERM the running server
 # 1. Build (CUDA auto-detected; ~20-40 min first time, incremental after)
 coding-guardrails server build
 
-# 2. Download a model (Qwen3.8-27B is the recommended default — measured
-#    100% completion / 99% accuracy; vision-capable)
-coding-guardrails server download Qwen3.8-27B-UD-Q3_K_XL
+# 2. Download a model (Qwen4-35B-A3B-UD-IQ3_XXS is the recommended default —
+#    measured 150/150 completion / 150/150 accuracy; two GGUF shards, ~29 GB)
+coding-guardrails server download Qwen4-35B-A3B-UD-IQ3_XXS
 
 # 3. Start the backend
-coding-guardrails server start --model Qwen3.8-27B-UD-Q3_K_XL
+coding-guardrails server start --model Qwen4-35B-A3B-UD-IQ3_XXS
 
 # 4. Start the proxy on top of it
 coding-guardrails serve \
   --backend-url http://localhost:8080 \
-  --model gemma-4-26B-A4B-it-qat-UD-Q4_K_XL \
+  --model Qwen4-35B-A3B-UD-IQ3_XXS \
   --port 8081
 ```
 

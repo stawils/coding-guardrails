@@ -36,6 +36,16 @@ class ModelProfile:
     # adapter the launcher attaches with --lora. Composes with `drafter`
     # (verified together 2026-11-19); its VRAM is folded into
     # vram_required_gb by the profile author, not added by the gate.
+    reasoning_efforts: tuple[str, ...] | None = None  # levels the model's chat
+    # template accepts, top-level. The proxy maps anything else to the nearest
+    # supported level instead of forwarding a value the template rejects (Qwen4
+    # 400s on "medium"; its template also 500s if the value is nested inside
+    # chat_template_kwargs). None = forward whatever the client sent.
+    llama_build: str = "main"  # key into server/version.py BUILDS: which
+    # compiled llama.cpp tree can load this model. "main" = upstream master;
+    # "dspine" = the fork whose only extra is --spec-type draft-dflash, which
+    # the Qwen3.8-27B profiles' drafter needs. A missing flavor binary is a
+    # hard error naming `cg server build --flavor <name>`, never a silent start.
 
 
 # fmt: off
@@ -119,6 +129,7 @@ PROFILES: dict[str, ModelProfile] = {
         # costs 1.7 GB of context for no extra speed on a Q3 target.
         drafter="Qwen3.8-27B-DSpine-b16-Q4_K_M",
         spec_n_max=4,
+        llama_build="dspine",  # --spec-type draft-dflash is fork-only
     ),
     # ── Qwen3.8-27B-pi-adapted (LoRA over the UD-Q3_K_XL base above) ──
     # harness-hub's RL adapter trained inside unmodified pi (AsyncGRPO + LoRA
@@ -178,6 +189,7 @@ PROFILES: dict[str, ModelProfile] = {
         lora="Qwen3.8-27B-pi-adapted",
         drafter="Qwen3.8-27B-DSpine-b16-Q4_K_M",
         spec_n_max=4,
+        llama_build="dspine",  # --spec-type draft-dflash is fork-only
     ),
     # Same adapter, thinking pinned OFF: the mode the adapter was trained and
     # benchmarked in (card: 4.5x fewer generated tokens, ~1/3 the model calls,
@@ -204,6 +216,7 @@ PROFILES: dict[str, ModelProfile] = {
         lora="Qwen3.8-27B-pi-adapted",
         drafter="Qwen3.8-27B-DSpine-b16-Q4_K_M",
         spec_n_max=4,
+        llama_build="dspine",  # --spec-type draft-dflash is fork-only
     ),
     # ── Flint (MoE, 39.8B total / 2.5B active, 256K ctx, Apache-2.0) ──
     # Recursive's agentic-coding MoE (released 2026-10-21), trained from
@@ -473,6 +486,52 @@ PROFILES: dict[str, ModelProfile] = {
                     "-ctk", "q4_0", "-ctv", "q4_0",
                     "-ub", "128", "-np", "1"],
     ),
+    # ── Qwen4-35B-A3B (MoE, 35B total / 3B active, 1M native ctx) ──
+    # Apache-2.0, released 2026-12-04. Arch `qwen4exp`: 40 layers in 10 blocks of
+    # 3 Gated DeltaNet + 1 Qwen Sparse Attention, 256 experts (top-8 + shared).
+    # Two extra tables ship inside the GGUF: a 20B n-gram "engram" (layer 2,
+    # `per_layer_token_embd`) and a 2B MTP head — which is why MTP needs no
+    # drafter file here, unlike the Qwen3.8 DSpine profiles.
+    # MEASURED 2026-12-09 (RTX 3090 Ti, this quant, 131072 ctx, q8_0 KV,
+    # --lazy-mode on): boots in 30 s; device = 16.9 GB model + 1.86 GБ context
+    # + 0.37 GB compute; nvidia-smi 21,812 MiB used on a 3,614 MiB desktop base
+    # => 17.77 GiB incremental (gate 18.2). Decode 86 tok/s with MTP off and
+    # 92-123 with it (depth 1 vs 2 is inside the noise at n=2; depth 3 slightly
+    # worse — keep the vendor default 2). Prefill 1,460-1,840 tok/s up to a
+    # 117,641-token prompt. Tool calling held at 104,649 prompt tokens and a
+    # needle was retrieved at 117,641 — no context cliff, unlike base 27B.
+    # Consequence of that: 14.2 MB of context per 1K tokens (DeltaNet state is
+    # in it), so 262K needs a 2-bit build and does NOT fit this quant — see
+    # plans/2026-12-09_qwen4-35b-a3b-trial.md.
+    # Sampling = model card, THINKING ON (off/low/high/xhigh levels). The
+    # thinking-off set is different (t 0.7 / top_p 0.80 / top_k 20 /
+    # presence_penalty 1.5) and is not pinned here. The template 400s on
+    # "medium" and 500s if reasoning_effort is nested in chat_template_kwargs —
+    # `reasoning_efforts` below is what the proxy normalizes against.
+    # Vendor: DeepSWE v1.1 61.8, Terminal-Bench 4.1 21.2, BFCL v3 0.868 (no
+    # SWE-bench Verified number, so that field stays None rather than borrowed).
+    "Qwen4-35B-A3B-UD-IQ3_XXS": ModelProfile(
+        name="Qwen4-35B-A3B-UD-IQ3_XXS",
+        family="Qwen4",
+        quant="UD-IQ3_XXS",
+        file_size_gb=28.73,  # 17.21 weights (shard 1) + 11.52 engram (shard 2)
+        vram_required_gb=18.2,  # MEASURED incremental 17.77 GiB @131072 + cushion
+        context_tokens=131072,  # ~170K is the arithmetic ceiling; see comment
+        context_budget=110000,  # TieredCompact at 75% -> ~82K prompts, inside
+        # the range probed for tool-call shape (104K held, needle at 117K).
+        architecture="moe",
+        active_params_b=3.0,
+        swe_bench_verified=None,
+        sampling={"temperature": 1.0, "top_k": 20, "top_p": 0.95},
+        boot_flags=["--jinja", "--flash-attn", "auto",
+                    "-ctk", "q8_0", "-ctv", "q8_0", "-np", "1",
+                    # keep the 20B engram out of VRAM: rows are read on demand
+                    "--lazy-mode", "on",
+                    "--spec-type", "draft-mtp", "--spec-draft-n-max", "2",
+                    "-ub", "128"],
+        llama_build="main",  # qwen4exp landed upstream (#33626); dspine predates it
+        reasoning_efforts=("off", "low", "high", "xhigh"),
+    ),
 }
 # fmt: on
 
@@ -489,6 +548,11 @@ def get_profile(model_name: str) -> ModelProfile | None:
 
 
 def list_profiles() -> list[ModelProfile]:
-    """Return all profiles with Qwen (default) first."""
-    order = {"Qwen3.5-9B-UD-Q4_K_XL": 0, "gemma-4-26B-A4B-it-qat-UD-Q4_K_XL": 1}
+    """Return all profiles with the shipped default (Qwen4) first."""
+    order = {
+        "Qwen4-35B-A3B-UD-IQ3_XXS": 0,  # default since 2026-12-10
+        "Qwen3.8-27B-pi-adapted": 1,    # previous default
+        "Qwen3.5-9B-UD-Q4_K_XL": 2,
+        "gemma-4-26B-A4B-it-qat-UD-Q4_K_XL": 3,
+    }
     return sorted(PROFILES.values(), key=lambda p: (order.get(p.name, 99), p.vram_required_gb))

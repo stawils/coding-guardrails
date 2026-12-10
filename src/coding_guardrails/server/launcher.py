@@ -23,8 +23,22 @@ from coding_guardrails.server.paths import (
     pid_file,
     run_dir,
 )
+from coding_guardrails.server.version import DEFAULT_FLAVOR, get_build
 
 logger = logging.getLogger("coding_guardrails.server.launcher")
+
+
+def profile_flavor(profile: object) -> str:
+    """The llama.cpp build flavor a profile needs (default ``main``)."""
+    return getattr(profile, "llama_build", DEFAULT_FLAVOR) or DEFAULT_FLAVOR
+
+
+def flavor_for_profile_name(profile_name: str) -> str:
+    """Flavor for a profile name, raising KeyError for unknown profiles."""
+    profile = get_profile(profile_name)
+    if profile is None:
+        raise KeyError(f"unknown model profile: {profile_name!r}")
+    return profile_flavor(profile)
 
 
 @dataclass(frozen=True)
@@ -35,6 +49,7 @@ class ServerStatus:
     pid: int | None
     binary_present: bool
     binary_version: str | None
+    flavor: str = DEFAULT_FLAVOR
 
 
 def _read_pid() -> int | None:
@@ -243,9 +258,10 @@ def build_argv(
     if profile is None:
         raise KeyError(f"unknown model profile: {profile_name!r}")
     gguf = model_path if model_path is not None else _resolve_model(profile_name)
+    flavor = profile_flavor(profile)
 
     argv = [
-        str(binary_path()),
+        str(binary_path(flavor)),
         "-m",
         str(gguf),
         "-c",
@@ -290,10 +306,12 @@ def start(
             it outlives the CLI. If False, the caller is responsible for the
             child (used by tests).
     """
-    binary = binary_path()
+    flavor = flavor_for_profile_name(profile_name)
+    binary = binary_path(flavor)
     if not binary.exists():
         raise FileNotFoundError(
-            "llama-server binary not built. Run: cg server build"
+            f"llama-server binary not built for the {flavor!r} flavor ({binary}). "
+            f"Run: cg server build --flavor {flavor}"
         )
     if is_running():
         raise RuntimeError(
@@ -357,10 +375,12 @@ def stop(timeout: float = 10.0) -> bool:
     return True
 
 
-def status() -> ServerStatus:
-    """Return a snapshot of server + binary state."""
+def status(flavor: str | None = None) -> ServerStatus:
+    """Return a snapshot of server + binary state for one flavor."""
     from coding_guardrails.server.version import binary_version
 
+    name = flavor or DEFAULT_FLAVOR
+    binary = binary_path(name)
     pid = _read_pid()
     running = pid is not None and _is_alive(pid)
     if pid and not running:
@@ -369,6 +389,38 @@ def status() -> ServerStatus:
     return ServerStatus(
         running=running,
         pid=pid,
-        binary_present=binary_path().exists(),
-        binary_version=binary_version() if binary_path().exists() else None,
+        binary_present=binary.exists(),
+        binary_version=binary_version(name) if binary.exists() else None,
+        flavor=name,
     )
+
+
+def flavor_report() -> list[dict]:
+    """Per-flavor build state, for ``cg server status``.
+
+    One row per flavor: what it is pinned to, what is checked out, whether the
+    binary exists, and whether the checkout still matches the pin.
+    """
+    from coding_guardrails.server.version import (
+        BUILDS,
+        binary_version,
+        installed_commit,
+        is_up_to_date,
+    )
+
+    rows: list[dict] = []
+    for name, spec in BUILDS.items():
+        binary = binary_path(name)
+        rows.append(
+            {
+                "flavor": name,
+                "note": spec.note,
+                "pinned": spec.short,
+                "installed": (installed_commit(name) or "")[:8],
+                "up_to_date": is_up_to_date(name),
+                "binary_present": binary.exists(),
+                "binary_path": binary,
+                "binary_version": binary_version(name) if binary.exists() else None,
+            }
+        )
+    return rows

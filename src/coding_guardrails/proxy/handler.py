@@ -34,6 +34,7 @@ from forge.proxy.convert import (
 from forge.tools.respond import RESPOND_TOOL_NAME
 
 from coding_guardrails.middleware import CodingGuardrails
+from coding_guardrails.models.profiles import get_profile
 from coding_guardrails.proxy.acceptance import wrap_bare_acceptance_report
 from coding_guardrails.rules.base import ToolCall as GuardrailToolCall
 
@@ -140,6 +141,57 @@ _SAMPLING_FIELDS = (
     # level passed to the jinja template + reasoning block token budget.
     "reasoning_effort", "thinking_budget_tokens",
 )
+
+
+#: Closest supported level for a value a model's template rejects. "medium" is
+#: the trap in practice: it is the generic middle value many clients send, and
+#: Qwen4's template answers it with HTTP 400 (measured 2026-12-09).
+_EFFORT_FALLBACK = {"medium": "high", "minimal": "low", "none": "off", "auto": "high"}
+
+
+def _sanitize_reasoning_effort(
+    model_name: str, sampling: dict[str, Any] | None
+) -> dict[str, Any] | None:
+    """Normalize ``reasoning_effort`` to a value the model's template accepts.
+
+    Two rules, both measured against llama-server + Qwen4 on 2026-12-09:
+
+    1. The value must travel **top-level**. Nested inside ``chat_template_kwargs``
+       the Qwen4 template raises (HTTP 500), so a nested copy is hoisted out.
+    2. Only the levels the profile declares are sent. Anything else is mapped to
+       the nearest supported level (``medium`` -> ``high``) instead of 400-ing
+       the whole request.
+
+    A profile that declares no ``reasoning_efforts`` is left untouched.
+    """
+    if not sampling:
+        return sampling
+    out = dict(sampling)
+
+    ckw = dict(out.get("chat_template_kwargs") or {})
+    nested = ckw.pop("reasoning_effort", None)
+    if nested is not None and "reasoning_effort" not in out:
+        out["reasoning_effort"] = nested
+    if ckw:
+        out["chat_template_kwargs"] = ckw
+    else:
+        out.pop("chat_template_kwargs", None)
+
+    effort = out.get("reasoning_effort")
+    if effort is None:
+        return out
+    profile = get_profile(model_name)
+    allowed = getattr(profile, "reasoning_efforts", None) if profile else None
+    if allowed and effort not in allowed:
+        mapped = _EFFORT_FALLBACK.get(effort, "high")
+        if mapped not in allowed:
+            mapped = allowed[0]
+        logger.info(
+            "reasoning_effort %r -> %r (profile %s accepts %s)",
+            effort, mapped, profile.name, list(allowed),
+        )
+        out["reasoning_effort"] = mapped
+    return out
 
 
 def _extract_sampling(body: dict[str, Any]) -> dict[str, Any] | None:
@@ -472,7 +524,7 @@ async def handle_chat_completions(
     request_tools = body.get("tools")
     is_stream = body.get("stream", False)
     model_name = body.get("model", "coding-guardrails")
-    sampling = _extract_sampling(body)
+    sampling = _sanitize_reasoning_effort(model_name, _extract_sampling(body))
 
     # Role normalization first: hoist system/developer to the front so the
     # jinja template's "system message at the beginning" guard never fires

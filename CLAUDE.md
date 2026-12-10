@@ -6,7 +6,7 @@ An LLM proxy with safety guardrails, built on [Forge](https://github.com/antoine
 
 ```bash
 source .venv/bin/activate
-pytest tests/unit/ -q          # 810 tests (~25s)
+pytest tests/unit/ -q          # 887 tests (~26s)
 uv pip install -e ".[dev]"     # refresh editable install
 ```
 
@@ -177,7 +177,7 @@ LLAMA=~/llama.cpp/llama-server
 #   peak here — 15 is the same speed for 1.7 GB less context; 2 and 7 are slower.
 #   VRAM: ~17.5 GB incremental @120K q4_0 KV + drafter (20.9 GB on a 3.4 GB
 #   desktop); gate = 16.4 (target) + 1.4 (drafter). 128K still fits at n-max 3.
-#   This is the systemd default on :8081 (coding-guardrails up --model Qwen3.8-27B-UD-Q3_K_XL).
+#   This was the systemd default on :8081 until 2026-12-10 (replaced by Qwen4-35B-A3B).
 #   VISION: the launcher auto-attaches a sibling mmproj-*.gguf (multimodal),
 #   and the proxy captions inbound images → [image: caption] text (Option A:
 #   vision through a text-only guardrail pipeline). Verified 2026-08-15 through
@@ -215,6 +215,33 @@ $LLAMA \
   -m ~/.local/share/coding-guardrails/models/Inkling-2-Mini-GGUF/Inkling-2-Mini-IQ4_NL.gguf \
   -c 98304 -ngl 99 --host 127.0.0.1 --port 8080 \
   --jinja --flash-attn auto -ctk q4_0 -ctv q4_0 -ub 128 -np 1 -v
+
+# Qwen4-35B-A3B UD-IQ3_XXS (NEW 2026-12-09 — MoE 35B/3B-active, 131K ctx, MTP built in)
+#   Apache-2.0, released 2026-12-04, arch `qwen4exp`: 40 layers = 10 blocks of 3
+#   Gated DeltaNet + 1 Qwen Sparse Attention; 256 experts (top-8 + shared).
+#   Two tables ride INSIDE the GGUF: a 20B n-gram "engram" (layer 2) and a 2B MTP
+#   head — no drafter file, unlike the Qwen3.8 DSpine profiles.
+#   MEASURED 2026-12-09 (this box, 131072 ctx, q8_0 KV, --lazy-mode on): boot 30 s;
+#   device 16.9 GB model + 1.86 GB ctx + 0.37 GB compute; nvidia-smi 21,812 MiB on
+#   a 3,614 MiB desktop base (17.77 GiB incremental, gate 18.2). Decode 86 tok/s
+#   MTP off, 92-123 with it (depth 1 vs 2 inside the noise, n=2). Prefill
+#   1,460-1,840 tok/s up to a 117,641-token prompt. Tool calls held at 104,649
+#   tokens, needle found at 117,641 — no context cliff. Turn latency through the
+#   proxy 1.0-2.0 s.
+#   CTX MATH: 14.2 MB per 1K tokens at q8_0 (DeltaNet state included) => 131K is
+#   ~1.86 GB and ~170K is this quant's ceiling. 262K needs a 2-bit build
+#   (UD-IQ2_M, top-1 88.0 vs 89.96) — not downloaded.
+#   TEMPLATE TRAPS (measured, now enforced): reasoning_effort "medium" => HTTP 400;
+#   nested inside chat_template_kwargs => HTTP 500. handler._sanitize_reasoning_effort
+#   hoists it top-level and maps to the profile's declared levels.
+#   Two shards: shard 2 IS the engram, both must sit in the same directory.
+coding-guardrails server start -m Qwen4-35B-A3B-UD-IQ3_XXS
+#   (raw equivalent)
+$LLAMA \
+  -m ~/.local/share/coding-guardrails/models/Qwen4-35B-A3B-GGUF/UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf \
+  -c 131072 -ngl 99 --host 127.0.0.1 --port 8080 \
+  --jinja --flash-attn auto -ctk q8_0 -ctv q8_0 -np 1 \
+  --lazy-mode on --spec-type draft-mtp --spec-draft-n-max 2 -ub 128
 
 # Flint UD-Q3_K_XL (fast MoE tier — 39.8B total / 2.5B active, 128K ctx)
 #   Recursive Flint, released 2026-10-21, Apache-2.0. 49 layers (2 dense + 47 MoE,
@@ -343,7 +370,19 @@ coding-guardrails serve \
 
 ### Notes
 
-- **Qwen3.8-27B-pi-adapted (default since 2026-11-19)**: a 319 MB F16 LoRA
+- **Qwen4-35B-A3B-UD-IQ3_XXS (DEFAULT since 2026-12-10)**: MoE 35B total / 3B active,
+  Apache-2.0, arch `qwen4exp` (10 blocks of 3 Gated DeltaNet + 1 Qwen Sparse Attention),
+  256 experts top-8 + shared, 131072 ctx at q8_0 KV, MTP head inside the GGUF (no drafter).
+  Full 150-run Forge eval through the proxy: **150/150 completion, 150/150 accuracy in
+  933.5 s** (`eval/runs/2026-12-10_075412Z`) — every one of the 30 scenarios 5/5, 2.18x
+  faster than Qwen3.8-27B+DSpine and 4.47x faster than Inkling 2 Mini. It is `cg up`'s
+  default model, and `list_profiles()` puts it first. Two GGUF shards (17.21 GB weights +
+  11.52 GB engram) must sit in one directory; `--lazy-mode on` keeps the engram off the
+  GPU (host RSS ~11.8 GB). VRAM 21,812 MiB used / gate 18.2 GB incremental on a 3.6 GB
+  desktop. `reasoning_efforts=("off","low","high","xhigh")` — the template 400s on
+  "medium" and 500s if the value is nested in `chat_template_kwargs`, both normalized by
+  `handler._sanitize_reasoning_effort`.
+- **Qwen3.8-27B-pi-adapted (previous default, 2026-11-19 → 2026-12-10)**: a 319 MB F16 LoRA
   (`harness-hub/Qwen3.8-27B-pi-adapted-GGUF`) over the UD-Q3_K_XL base, RL-trained (AsyncGRPO,
   LoRA r=32 all-linear) *inside* unmodified pi. Card: SWE-bench Pro hard-51 39.2% -> 64.7%,
   Terminal-Bench 2.1 39.5% -> 55.8%, turns per solved task 23 vs 59 (the earlier
@@ -363,7 +402,36 @@ coding-guardrails serve \
   adapter WARNS loudly ("serving the BASE model, WITHOUT the adapter") and boots anyway,
   same policy as a missing drafter. An adapted profile reuses its base profile's GGUF — its
   `SOURCES` entry points at the same file, so only the adapter is downloaded.
-- **llama-server**: use the local `~/llama.cpp/llama-server` (a symlink to `build/bin/llama-server`) for scratch experiments. cg's managed binary lives at `~/.local/share/coding-guardrails/llama.cpp` and is built from the pin in `server/version.py` — **bumped 2026-11-09 to `d493f84` (llama.cpp 0.9.0-dev) from the DSpine fork** (`PINNED_REPO = github.com/Ajay9o9/llama.cpp`, branch `dspine`; was `39febd2ad` upstream). The fork commit is `dflash : add DSpine draft model support` on top of upstream master, so everything the old pin carried (Gemma 4 tool-call fix, Flint `LLM_ARCH_FLINT`, LFM3 tri-hybrid, Qwen3.5/3.6/3.8, Ornith, LFM2.5, MiniCPM5) is still in. `build.py` re-points the checkout's `origin` every run, so a checkout cloned from ggml-org follows the pin to the fork with no manual git work. Rebuild: `coding-guardrails server build` (CUDA auto-detected; the CLI's shallow `git fetch <sha>` can fail with `early EOF` — retry, and clear any stale `.git/shallow.lock` left by a killed run). The 2026-11-09 rebuild was verified end-to-end: `cg server start -m Qwen3.8-27B-UD-Q3_K_XL` boots with `-md` + `--spec-type draft-dflash --spec-draft-n-max 4`, and a 150-run Forge eval through :8081 scored 150/150 completion / 149/150 correctness in 29.7 min. Switch `PINNED_REPO` back to ggml-org once DSpine lands upstream.
+- **llama-server build flavors (since 2026-12-09)**: cg builds **two** llama.cpp trees, because one
+  model class needs a patch that is not upstream. `server/version.py` `BUILDS` holds them, and
+  `ModelProfile.llama_build` names the one a profile needs:
+  - `main` → `~/.local/share/coding-guardrails/llama.cpp`, ggml-org master at the **Qwen4 merge
+    (#33626, `74e7f44650`, 2026-12-03)**. Stock upstream: Qwen4 `qwen4exp`, Inkling 2 Mini
+    (incl. the #32704 NVFP4 fix), Flint, LFM3, Gemma 4, Qwen3.5/3.6. Default for every profile.
+  - `dspine` → `~/.local/share/coding-guardrails/llama.cpp-dspine`, the Ajay9o9 fork (master
+    2026-11-21 + the DSpine commit, `4703b7d6`). **Required by the Qwen3.8-27B profiles**
+    (`--spec-type draft-dflash` is fork-only; upstream PR #31941 still open). Predates Qwen4.
+  `cg server build` builds **every** flavor; `--flavor X` builds one. `cg server start -m <profile>`
+  resolves the flavor itself and hard-errors (`cg server build --flavor dspine`) instead of silently
+  starting a binary that cannot load the model. `cg server status` prints one row per flavor
+  (pinned / checked out / pin match / binary). Delete the `dspine` flavor the day #31941 merges.
+  ⚠️ **Bare PATH builds**: `_detect_cuda()` accepts `/usr/local/cuda` as a toolkit, but a systemd
+  unit / CI runner does not have `/usr/local/cuda/bin` on PATH, so CMake then dies with
+  "No CMAKE_CUDA_COMPILER could be found". `build()` resolves nvcc itself and passes
+  `-DCMAKE_CUDA_COMPILER` + `CUDACXX`; if you launch a build by hand outside a login shell, do the same.
+  ⚠️ **Never `mv` a built tree**: llama.cpp's build-tree binaries carry an **absolute** RUNPATH
+  (`/…/llama.cpp/build/bin`), so relocating the directory silently breaks `llama-server` with
+  `error while loading shared libraries: libllama-server-impl.so`. Move the tree, then rebuild.
+- **Qwen4-35B-A3B (added 2026-12-09)**: profile `Qwen4-35B-A3B-UD-IQ3_XXS`, built on the
+  **`main`** flavor (qwen4exp landed upstream in #33626; the DSpine fork predates it). Unsloth UD
+  is the source to use: it is the only family shipping the **MTP head inside every quant** and the
+  **engram as a separable shard**, and ggml-org's own Q4_K_M is measurably worse (KLD 0.1252 vs
+  0.0532, top-token 87.9% vs 91.8%). Quant ladder on 24 GB: IQ3_XXS (17.21 GB weights, 131K ctx,
+  measured here) > IQ4_XS (20.5 GB, better fidelity but needs `--n-cpu-moe`) > IQ2_M (15.1 GB, the
+  262K rung, top-1 88.0). Never load the projector/engram into VRAM by hand: `--lazy-mode on` keeps
+  the 11.5 GB engram on disk (it shows as ~11.8 GB host RSS), and cg auto-attaches `mmproj-*.gguf`
+  if one sits next to the model.
+- **llama-server**: use the local `~/llama.cpp/llama-server` (a symlink to `build/bin/llama-server`) for scratch experiments. The historical single-pin story (2026-11-09: pin `d493f84` from the DSpine fork) now lives in `main`/`dspine` as described above and is built from the pin in `server/version.py` — **bumped 2026-11-09 to `d493f84` (llama.cpp 0.9.0-dev) from the DSpine fork** (`PINNED_REPO = github.com/Ajay9o9/llama.cpp`, branch `dspine`; was `39febd2ad` upstream). The fork commit is `dflash : add DSpine draft model support` on top of upstream master, so everything the old pin carried (Gemma 4 tool-call fix, Flint `LLM_ARCH_FLINT`, LFM3 tri-hybrid, Qwen3.5/3.6/3.8, Ornith, LFM2.5, MiniCPM5) is still in. `build.py` re-points the checkout's `origin` every run, so a checkout cloned from ggml-org follows the pin to the fork with no manual git work. Rebuild: `coding-guardrails server build` (CUDA auto-detected; the CLI's shallow `git fetch <sha>` can fail with `early EOF` — retry, and clear any stale `.git/shallow.lock` left by a killed run). The 2026-11-09 rebuild was verified end-to-end: `cg server start -m Qwen3.8-27B-UD-Q3_K_XL` boots with `-md` + `--spec-type draft-dflash --spec-draft-n-max 4`, and a 150-run Forge eval through :8081 scored 150/150 completion / 149/150 correctness in 29.7 min. Switch `PINNED_REPO` back to ggml-org once DSpine lands upstream.
 - **PORTS**: llama-server backend = `:8080`, guardrails proxy = `:8081`. Never run llama-server on `:8081` (collides with the proxy).
 - **Qwen3.5-MTP `missing tensor 'blk.32.ssm_conv1d.weight'` error** = an OLD llama.cpp build (build 8276-era). The GGUF is correct (33 layers; blk.32 is an attention layer, not SSM). Build ≥ `5a6a0dd` reads the real layout and loads fine. If this recurs, the culprit is a stale binary on PATH / a vendored checkout, not the file.
 - Qwen3.6-27B: max reliable ctx on the 24 GB card is **48K with q8_0 KV** (UD-Q4_K_XL). 56K+ needs a
@@ -389,6 +457,9 @@ coding-guardrails serve \
   length; 98K clean). That profile therefore ships `context_budget=120000`
   (TieredCompact at ~90K). Long-horizon *quality* at 90K is still unmeasured — the probe
   only proves the model does not fall back to prose. Probe: eval/scripts/probe_longctx.py.
+  **Qwen4-35B-A3B (default since 2026-12-10)** holds tool calls at 104,649 prompt tokens and
+  retrieves a needle at 117,641 (2026-12-09), so its profile ships `context_budget=110000`
+  (TieredCompact ~82K). Same caveat: shape and retrieval are proved, quality at 100K is not.
 - `recommended_sampling=False` — model not in Forge's registry
 - any md file writing should be in gitignored plans/ folder.
 - use one subagent at a time , no parallel agents.
@@ -396,11 +467,11 @@ coding-guardrails serve \
 ## Testing
 
 ```bash
-pytest tests/unit/ -q              # All 810 tests
+pytest tests/unit/ -q              # All 887 tests
 pytest tests/unit/ -q -k "loop"    # Specific rule
 ```
 
-All 810 tests must pass before committing.
+All 887 tests must pass before committing.
 
 ## Eval
 
@@ -429,7 +500,12 @@ python eval/scripts/run_security_eval.py --exfil-battery -v \
 
 Results go to `eval/runs/<timestamp>/` (gitignored).
 
-**Best result: 150/150 completion (100%) AND 150/150 accuracy (100%)** — Inkling 2 Mini
+**Best result: 150/150 completion (100%) AND 150/150 accuracy (100%)** — **Qwen4-35B-A3B UD-IQ3_XXS,
+2026-12-10, 933.5 s (15.6 min)**: every one of the 30 scenarios 5/5, at 3-bit, 131K ctx, tuneable
+MTP. It is the fastest run on record with a perfect score — 2.18x faster than Qwen3.8-27B+DSpine
+(2030.7 s, 149/150) and 4.47x faster than the previous perfect run. The proxy needed exactly one
+change to serve it (the reasoning_effort guard), which is the strongest evidence yet that the
+harness, not the model, is what was flaky on older models.** Inkling 2 Mini also scored 150/150
 (26.4B/3.4B-active looped MoE) on 2026-11-22, 69.5 min wall (4172.8s), every one of the 30
 scenarios 5/5. It is the slowest full run on record — 1.83x the 2026-08-15 Qwen3.8-27B
 baseline (37.9 min) and 2.05x Qwen3.8-27B+DSpine (33.8 min) — and it holds tool-calling to
@@ -476,7 +552,7 @@ files — re-sync `tests/eval` from forge upstream after any vendor refresh.
 ## Development Guidelines
 
 - **Do NOT hack Forge source** — extend via public API, subclassing, wrapping
-- All 810 unit tests must pass
+- All 887 unit tests must pass
 - No hardcoded scenario-specific logic
 - Block responses must return **text**, not empty tool calls
 - Enforcement prompts must mention `respond()` as the exit tool
@@ -507,7 +583,7 @@ Every release follows these steps **in order**. Do not skip any step.
 
 ```bash
 source .venv/bin/activate
-pytest tests/unit/ -q          # All 810 tests MUST pass
+pytest tests/unit/ -q          # All 887 tests MUST pass
 ```
 
 If any test fails → **stop**, fix, re-run. Do not proceed.

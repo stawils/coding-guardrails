@@ -72,7 +72,8 @@ def find_model(profile_name: str, extra_dirs: list[str] | None = None) -> Path |
     candidates = [f"{profile.name}.gguf"]
     src = get_source(profile_name)
     if src is not None:
-        candidates.insert(0, src.filename)
+        # basename, not the repo-relative path: rglob matches names, not dirs
+        candidates.insert(0, src.basename)
     for cache_dir in _search_dirs(extra_dirs):
         if not cache_dir.exists():
             continue
