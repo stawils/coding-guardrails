@@ -117,6 +117,14 @@ never delivered to the agent (it looked like "thinking disabled"). Our proxy pas
 `reasoning_content` field. `--reasoning-replay full` restores thinking-as-content; `none` drops
 it. Forge floor 0.8.1+ required (`extra_headers` = 0.8.0+, malformed-500 rescue = 0.8.1+).
 
+**Ceiling `<0.10` (since v0.30.1, 2026-12-10):** forge 0.10/0.11 replaced the message
+model (`Message` -> `RichMessage`/`ConversationState`) and dropped
+`fold_and_serialize` from `forge.core.inference`, both of which Layer 1 imports.
+v0.30.0 shipped with `>=0.8.1,<1.0`, CI resolved 0.11.0, and every handler test
+died at import with `ImportError: cannot import name 'fold_and_serialize'`.
+Porting to the 0.11 surface is a Layer-1 rewrite, not a rename — re-measure before
+raising the ceiling.
+
 ### Nudges vs Blocks
 
 - **Nudge**: advisory — the call proceeds, message is logged. Only visible if the agent's runner supports nudge injection (Forge does for its own evals). For streaming agents (Pi), nudges are silently logged.

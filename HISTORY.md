@@ -1,5 +1,20 @@
 # Session History
 
+## 2026-12-10 — v0.30.1: pin `forge-guardrails<0.10` (v0.30.0's CI resolved 0.11.0)
+
+- v0.30.0's tag CI run failed in 17 s: `uv pip install` resolved
+  **forge-guardrails 0.11.0**, which replaced `Message` with
+  `RichMessage`/`ConversationState` and dropped `fold_and_serialize` from
+  `forge.core.inference`. Layer 1 imports both, so 14 test modules errored at
+  collection. The publish job never ran — 0.30.0 is not on PyPI.
+- Fix: ceiling `>=0.8.1,<1.0` → `>=0.8.1,<0.10` in `pyproject.toml`, `uv lock`
+  refreshed (0.7.3 → 0.9.5 in the lock, plus hypothesis/sortedcontainers/tomli-w).
+- Verified in a **fresh venv** (the CI path, not the dev venv): resolves
+  forge 0.9.5, `887 passed in 25.33s`.
+- Not fixed, deliberately: migrating to the 0.10/0.11 message model is a Layer-1
+  rewrite and would invalidate every measured eval. Raise the ceiling only with
+  a re-measure.
+
 ## 2026-12-10 — v0.30.0: Qwen4-35B-A3B becomes the default; 150/150 at 3-bit in 15.6 min
 
 - **New profile `Qwen4-35B-A3B-UD-IQ3_XXS`** — MoE 35B total / 3B active (Apache-2.0,
