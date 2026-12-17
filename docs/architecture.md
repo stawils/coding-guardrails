@@ -64,7 +64,7 @@ Forge handles the "make it actually work" layer:
   tokens backend-direct (24/24 total), 19/20 through the proxy at a 120000 budget,
   the single miss uncorrelated with length. That profile ships
   `context_budget=120000` (compaction at ~90K). **Qwen4-35B-A3B** (default since
-  2026-12-10) holds tool calls at 104,649 prompt tokens and retrieves a needle at
+  2026-12-17 as the DFlash2 profile; MTP sibling since 2026-12-10) holds tool calls at 104,649 prompt tokens and retrieves a needle at
   117,641, so its profile ships `context_budget=110000` (compaction at ~82K).
   Long-horizon *quality* at 80-120K is unmeasured; the probes only rule out prose
   fallback and retrieval failure. `--reasoning-replay keep-last` (default) delivers thinking to the

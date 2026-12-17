@@ -26,6 +26,8 @@ def main() -> None:
 @click.option("--model", "models", required=True, multiple=True,
               help="Model profile(s) this proxy serves. Repeat for a single-port multi-model proxy (unload-before-load swap), e.g. --model Qwen3.8-27B-UD-Q3_K_XL --model MiniCPM5-2B-Q4_K_M.")
 @click.option("--port", default=8081, type=int, help="Proxy listen port (default: 8081)")
+@click.option("--allow-any-model", is_flag=True,
+              help="Accept any request `model` instead of 400ing on unknown ids. The proxy validates the model field and resolves provider-prefixed forms (coding-guardrails/<id>, or the doubled coding-guardrails/coding-guardrails/<id> pi's subagent emits) to the served id. With this flag an unrecognised name is forwarded as-is, which is right only for clients that label requests with a job name (the 2026-11-22 Inkling eval did exactly that). Default off: a typo'd id must fail loudly, not be answered by whatever the backend happens to hold.")
 @click.option("--host", default="127.0.0.1", help="Proxy listen host")
 @click.option("--config", "config_path", help="Path to guardrail-config.yaml")
 @click.option("--max-retries", default=3, type=int, help="Max Forge retries per request (default: 3)")
@@ -44,7 +46,7 @@ def main() -> None:
 @click.option("--vram-margin", default=2.0, type=float,
               help="Safety margin (GB) of free VRAM required above the model's footprint before loading. Lower for tight GPUs with a known baseline; the model must still fit. Default 2.")
 @click.option("--auto-no-thinking/--no-auto-no-thinking", default=False,
-              help="Auto-disable thinking (enable_thinking=false) for no-tool/generation requests — clean direct output instead of reasoning eating the token budget. A request that explicitly opts in overrides this: chat_template_kwargs.enable_thinking=true or a reasoning_effort level. Default OFF: the shipped default models (Qwen4-35B-A3B since 2026-12-10, Qwen3.8-27B-pi-adapted before it) reason by design, and the proxy no longer silently strips thinking from generation calls. Turn it back on for token-bound generation workloads.")
+              help="Auto-disable thinking (enable_thinking=false) for no-tool/generation requests — clean direct output instead of reasoning eating the token budget. A request that explicitly opts in overrides this: chat_template_kwargs.enable_thinking=true or a reasoning_effort level. Default OFF: the shipped default model (Qwen4-35B-A3B with DFlash2 since 2026-12-17; Qwen4-35B-A3B MTP and Qwen3.8-27B-pi-adapted before it) reasons by design, and the proxy no longer silently strips thinking from generation calls. Turn it back on for token-bound generation workloads.")
 @click.option("--vision-captioning/--no-vision-captioning", default=True,
               help="Caption inbound images via the (multimodal) backend and substitute text blocks — the guardrails pipeline is text-only. Requires the backend to run with an mmproj. Default on.")
 @click.option("--convergence-nudge-after", default=0, type=int,
@@ -59,6 +61,7 @@ def serve(
     backend_url: str,
     models: tuple[str, ...],
     port: int,
+    allow_any_model: bool,
     host: str,
     config_path: str | None,
     max_retries: int,
@@ -107,6 +110,7 @@ def serve(
             backend_url=backend_url,
             models=models,
             port=port,
+            allow_any_model=allow_any_model,
             host=host,
             config_path=config_path,
             max_retries=max_retries,
@@ -150,6 +154,7 @@ async def _run_proxy(
     reasoning_replay: str = "keep-last",
     thinking_budget_tokens: int = 4096,
     context_budget: int = 12000,
+    allow_any_model: bool = False,
 ) -> None:
     """Async proxy startup and run loop."""
     from coding_guardrails.proxy.client import SafeLlamafileClient
@@ -251,6 +256,7 @@ async def _run_proxy(
         max_retries=max_retries,
         rescue_enabled=rescue_enabled,
         model_name=models[0],
+        strict_model=not allow_any_model,
         backend_manager=backend_manager,
         auto_no_thinking=auto_no_thinking,
         vision_captioning=vision_captioning,
@@ -353,7 +359,7 @@ def list_models() -> None:
 
 @main.command("up")
 @click.option("-m", "--model", "models", multiple=True,
-              help="Model profile(s) to serve on demand. Repeat for a multi-model proxy, e.g. -m Qwen4-35B-A3B-UD-IQ3_XXS -m MiniCPM5-2B-Q4_K_M (defaults to Qwen4-35B-A3B-UD-IQ3_XXS when omitted).")
+              help="Model profile(s) to serve on demand. Repeat for a multi-model proxy, e.g. -m Qwen4-35B-A3B-UD-IQ3_XXS-dflash2 -m MiniCPM5-2B-Q4_K_M (defaults to Qwen4-35B-A3B-UD-IQ3_XXS-dflash2 when omitted).")
 @click.option("--vram-margin", default=2.0, type=float, show_default=True,
               help="Free-VRAM margin (GB) above the model footprint required to load.")
 @click.option("--port", default=8081, type=int, show_default=True, help="Proxy port.")
@@ -370,7 +376,7 @@ def _up(models, vram_margin, port, backend_port, idle_timeout, queue_timeout):
     from coding_guardrails.server.proxy_process import pid_is_proxy, proxy_processes
 
     if not models:
-        models = ("Qwen4-35B-A3B-UD-IQ3_XXS",)
+        models = ("Qwen4-35B-A3B-UD-IQ3_XXS-dflash2",)
 
     # Only trust a pid file whose pid is verifiably a cg proxy. A stale file
     # with a recycled pid must not make `cg up` refuse to start forever.

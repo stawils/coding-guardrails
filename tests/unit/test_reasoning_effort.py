@@ -7,6 +7,12 @@ hoists it to the top level and maps it to a level the profile declares.
 
 from __future__ import annotations
 
+import dataclasses
+
+import pytest
+
+from coding_guardrails.models import profiles
+from coding_guardrails.models.profiles import get_profile
 from coding_guardrails.proxy.handler import _sanitize_reasoning_effort
 
 QWEN4 = "Qwen4-35B-A3B-UD-IQ3_XXS"  # declares ("off", "low", "high", "xhigh")
@@ -29,6 +35,29 @@ class TestSanitize:
     def test_unknown_level_falls_back_to_high(self) -> None:
         out = _sanitize_reasoning_effort(QWEN4, {"reasoning_effort": "turbo"})
         assert out["reasoning_effort"] == "high"
+
+    @pytest.mark.parametrize(
+        ("effort", "expected"),
+        list({"none": "off", "minimal": "low", "auto": "high"}.items()),
+    )
+    def test_fallback_entries_reach_the_wire(self, effort: str, expected: str) -> None:
+        """Every _EFFORT_FALLBACK entry maps for a profile that declares levels."""
+        out = _sanitize_reasoning_effort(QWEN4, {"reasoning_effort": effort})
+        assert "reasoning_effort" in out
+        assert out["reasoning_effort"] == expected
+
+    def test_mapped_value_clamps_to_allowed_first(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """`medium` maps to `high`; a profile that rejects even that clamps to allowed[0]."""
+        tight = dataclasses.replace(
+            get_profile("Qwen3.8-27B-UD-Q3_K_XL"),
+            name="Tight",
+            reasoning_efforts=("off",),
+        )
+        monkeypatch.setattr(profiles, "PROFILES", {"Tight": tight})
+        out = _sanitize_reasoning_effort("Tight", {"reasoning_effort": "medium"})
+        assert out["reasoning_effort"] == "off"
 
     def test_nested_value_is_hoisted_and_removed(self) -> None:
         """Nested reasoning_effort makes the Qwen4 template raise."""

@@ -9,8 +9,9 @@ All artifacts live under one XDG-aware directory:
 
 ```
 ~/.local/share/coding-guardrails/
-├── llama.cpp/                  pinned git checkout (commit afcda09d1)
-│   └── build/bin/llama-server  the compiled binary
+├── llama.cpp/                  pinned git checkout for the "main" flavor (b13382, 6d44fea7e)
+├── llama.cpp-dspine/           pinned checkout for the "dspine" flavor (4703b7d6)
+│   └── build/bin/llama-server  the compiled binary (per flavor)
 ├── models/                     cg-owned GGUF cache (primary search path)
 └── run/
     ├── llama-server.pid
@@ -38,17 +39,18 @@ coding-guardrails server stop       # SIGTERM the running server
 # 1. Build (CUDA auto-detected; ~20-40 min first time, incremental after)
 coding-guardrails server build
 
-# 2. Download a model (Qwen4-35B-A3B-UD-IQ3_XXS is the recommended default —
-#    measured 150/150 completion / 150/150 accuracy; two GGUF shards, ~29 GB)
-coding-guardrails server download Qwen4-35B-A3B-UD-IQ3_XXS
+# 2. Download the default model (Qwen4-35B-A3B + DFlash2 drafter —
+#    measured 150/150 completion / 150/150 accuracy; two GGUF shards ~29 GB
+#    plus the 431 MB DFlash2 Q8_0 drafter)
+coding-guardrails server download Qwen4-35B-A3B-UD-IQ3_XXS-dflash2
 
-# 3. Start the backend
-coding-guardrails server start --model Qwen4-35B-A3B-UD-IQ3_XXS
+# 3. Start the backend (default profile is Qwen4-35B-A3B-UD-IQ3_XXS-dflash2)
+coding-guardrails server start --model Qwen4-35B-A3B-UD-IQ3_XXS-dflash2
 
 # 4. Start the proxy on top of it
 coding-guardrails serve \
   --backend-url http://localhost:8080 \
-  --model Qwen4-35B-A3B-UD-IQ3_XXS \
+  --model Qwen4-35B-A3B-UD-IQ3_XXS-dflash2 \
   --port 8081
 ```
 
@@ -65,28 +67,31 @@ available. Re-running `build` updates to the pinned commit incrementally.
 
 ## Updating the pin
 
-The pin lives in `src/coding_guardrails/server/version.py` (`PINNED_COMMIT`
-+ `PINNED_SHORT`, and `PINNED_REPO` for the origin). To move to a newer
-llama.cpp:
+Pins live in `src/coding_guardrails/server/version.py` (`BUILDS`: one
+`BuildSpec` per flavor; `PINNED_*` mirror the default `main` flavor). To move
+a flavor to a newer llama.cpp:
 
-1. Bump `PINNED_COMMIT` to the new full SHA (and `PINNED_SHORT`).
-2. Point `PINNED_REPO` at a repo that actually contains that SHA — `build`
-   re-points the checkout's `origin` on every run, so moving between upstream
-   and a fork needs no manual git work.
-3. Confirm the fix commits you need are ancestors of the new SHA.
-4. `coding-guardrails server build` re-checks out and rebuilds.
+1. Bump that flavor's `commit` (and update its `note`).
+2. Confirm the fix commits you need are ancestors of the new SHA.
+3. `coding-guardrails server build --flavor <name>` re-checks out and rebuilds.
 
-The current pin (`d493f84`, llama.cpp 0.9.0-dev) is **upstream master plus one
-fork commit**: DSpine speculative decoding is not upstream yet, so `PINNED_REPO`
-is `github.com/Ajay9o9/llama.cpp` and the commit is
-`dflash : add DSpine draft model support` (new gguf tensor names, the code
-bridge, the serial last-write refinement — no network/shell/file-write
-additions). Everything earlier in this chain is included: the Gemma 4
-tool-call parser (#21418, #21704), `LLM_ARCH_FLINT` (#30928) and the LFM3
-tri-hybrid family (#31252/#31257/#31283).
+Two flavors are built:
 
-Switch `PINNED_REPO` back to `https://github.com/ggml-org/llama.cpp.git` once
-DSpine lands upstream; the drafter flags are stable either way.
+- **`main`** — `github.com/ggml-org/llama.cpp.git` at **`6d44fea7e`** (tag
+  `b13382`, 2026-12-16): upstream master with the Qwen4 DFlash2
+  `target_feature_tap` fix (#33695). Loads Qwen4, Inkling 2 Mini, Flint, LFM3,
+  Gemma 4, Qwen3.5/3.6/3.8.
+- **`dspine`** — `github.com/Ajay9o9/llama.cpp.git` at **`4703b7d6`**
+  (2026-11-21): upstream master plus the DSpine draft commit. Required by the
+  Qwen3.8-27B profiles; predates Qwen4. Delete this flavor once DSpine lands
+  upstream (PR #31941).
+
+A rebuild of an existing tree with a changed `CMAKE_CUDA_COMPILER` can make
+CMake reset its cache and drop `-DGGML_CUDA=ON`; `cg server status` shows the
+binary commit, and the llama-server startup log must not say "no usable GPU
+found". If that happens, run `coding-guardrails server build --flavor <name>`
+again (the cache now has the compiler path, so `GGML_CUDA` is preserved and
+CUDA recompiles).
 
 ## Start options
 
@@ -117,7 +122,12 @@ decoding argv automatically:
 `cg server download <profile>` fetches the drafter alongside the target model.
 If the drafter GGUF is missing, the launcher logs a warning and boots the
 target **without** speculation rather than failing — the always-on tier must not
-depend on an optional speed artifact.
+depend on an optional speed artifact. A `DRAFTERS[...]` entry may also declare
+`sha256` and `kv_patch`: `download_drafter` checks the checksum and repairs
+missing/incorrect metadata keys via `server/gguf_kv.py` before launch (the Qwen4
+DFlash2 Q8_0 conversion predates `b13382` and omits
+`dflash.target_feature_tap=attn_input`; without the patch acceptance collapses
+from 0.575 to 0.372).
 
 Two VRAM details matter: the drafter's own allowance (`DRAFTERS[...].vram_gb`)
 is added to the profile's gate, and a drafter costs roughly one copy of a hybrid

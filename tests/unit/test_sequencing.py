@@ -145,3 +145,49 @@ class TestReset:
         assert rule.has_pending
         rule.reset()
         assert not rule.has_pending
+
+
+class TestShellWritesArmTheNudge:
+    """A heredoc write is an edit: it must arm test-after-change, not satisfy it.
+
+    2026-12-10: `bash` is in suggest_prefixes, so a heredoc write matched the
+    satisfaction branch and CLEARED a pending nudge — shell-native workers never
+    got the test-after-change reminder at all.
+    """
+
+    def _heredoc(self):
+        from coding_guardrails.rules.base import ToolCall
+
+        return ToolCall(tool="bash", args={
+            "command": "cat > /tmp/seq_probe.py <<'EOF'\nx = 1\nEOF"})
+
+    def test_writing_shell_call_does_not_satisfy_a_pending_nudge(self):
+        rule = SequenceRule()
+        rule.check(ToolCall(tool="write", args={"path": "a.py"}))  # arm
+        assert rule.has_pending
+        rule.check(self._heredoc())                                # not a test run
+        assert rule.has_pending
+
+    def test_writing_shell_call_is_not_recorded_as_satisfaction(self):
+        rule = SequenceRule()
+        rule.check(ToolCall(tool="write", args={"path": "a.py"}))
+        rule.record([self._heredoc()])
+        assert rule.has_pending
+
+    def test_plain_shell_call_still_satisfies(self):
+        rule = SequenceRule()
+        rule.check(ToolCall(tool="write", args={"path": "a.py"}))
+        rule.record([ToolCall(tool="bash", args={"command": "python -m pytest -q"})])
+        assert not rule.has_pending
+
+    def test_middleware_arms_the_nudge_from_a_heredoc_write(self):
+        from coding_guardrails.middleware import CodingGuardrails
+        from coding_guardrails.rules.base import ToolCall
+
+        gw = CodingGuardrails.defaults()
+        gw.check([self._heredoc()])
+        gw.record([self._heredoc()])
+        assert gw.sequencing.has_pending
+        for _ in range(gw.sequencing.cooldown):
+            res = gw.check([ToolCall(tool="read", args={"path": "a.py"})])
+        assert "sequencing" in {n.rule_name for n in res.nudges}

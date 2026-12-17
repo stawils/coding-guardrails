@@ -16,7 +16,11 @@ from forge.clients.base import LLMClient
 from forge.context.manager import ContextManager
 
 from coding_guardrails.middleware import CodingGuardrails
-from coding_guardrails.proxy.handler import attach_usage, handle_chat_completions
+from coding_guardrails.proxy.handler import (
+    attach_usage,
+    attach_usage_to_events,
+    handle_chat_completions,
+)
 
 logger = logging.getLogger("coding_guardrails.server")
 
@@ -58,6 +62,7 @@ class GuardrailProxyServer:
         max_retries: int = 3,
         rescue_enabled: bool = True,
         model_name: str = "coding-guardrails",
+        strict_model: bool = True,
         backend_manager=None,  # optional coding_guardrails.server.manager.BackendManager
         auto_no_thinking: bool = False,
         vision_captioning: bool = True,
@@ -71,6 +76,7 @@ class GuardrailProxyServer:
         self._host = host
         self._port = port
         self._model_name = model_name
+        self._strict_model = strict_model
         self._max_retries = max_retries
         self._rescue_enabled = rescue_enabled
         self._serialize = serialize_requests
@@ -272,6 +278,26 @@ class GuardrailProxyServer:
         logger.info("   msgs=%d tools=%d stream=%s model=%s",
                     msg_count, tool_count, is_stream, body.get("model", "?"))
 
+        # Model identity is validated BEFORE the queue/backend is touched: a
+        # mistyped or job-label model id used to reach the backend, where
+        # llama-server ignores the name and answers 200 — a silent success for
+        # the wrong model. Now it is a 400 that names the served ids.
+        resolved = self._resolve_model(body.get("model"))
+        if resolved is None:
+            await self._send_error(
+                writer,
+                400,
+                f"Unknown model {body.get('model')!r}. This proxy serves: "
+                f"{', '.join(self._served_model_ids()) or self._model_name}",
+            )
+            return
+        if body.get("model") not in (None, resolved):
+            logger.warning(
+                "   model %r resolved to served id %r (prefix stripped)",
+                body.get("model"), resolved,
+            )
+        body["model"] = resolved
+
         if self._serialize:
             item = _QueueItem(body=body)
             if is_stream:
@@ -299,11 +325,54 @@ class GuardrailProxyServer:
             return
 
         if is_stream:
-            await self._send_sse_body(writer, result)
+            requested_usage = bool(
+                (body.get("stream_options") or {}).get("include_usage")
+            ) if isinstance(body.get("stream_options"), dict) else False
+            await self._send_sse_body(
+                writer,
+                attach_usage_to_events(result, self._client, requested=requested_usage),
+            )
         else:
             # The proxy re-serializes the response, so the backend's usage
             # object is not carried through on its own — attach it here.
             await self._send_json(writer, 200, json.dumps(attach_usage(result, self._client)))
+
+    def _served_model_ids(self) -> list[str]:
+        """Every model id this proxy can serve (multi-model manager wins)."""
+        mgr = self._backend_manager
+        ids = getattr(mgr, "model_ids", None) if mgr is not None else None
+        if ids:
+            served = [mid for mid in ids if mid]
+            if served:
+                return served
+        return [self._model_name] if self._model_name else []
+
+    def _resolve_model(self, requested: str | None) -> str | None:
+        """Canonical served id for a requested model, or None when unknown.
+
+        Accepts the exact id, and the exact id behind provider prefixes
+        (`coding-guardrails/Qwen4-35B-A3B-UD-IQ3_XXS`, which pi's subagent tool
+        emits, and `coding-guardrails/coding-guardrails/...` when the prefix is
+        applied twice). A prefix match is resolved to the served id and logged
+        by the caller — it is never accepted as a distinct model, so a typo is
+        still a 400 instead of a silent success.
+
+        ``strict_model=False`` restores the old accept-anything behaviour for
+        clients that label requests with a job name.
+        """
+        if not self._strict_model:
+            return requested or self._model_name
+        served = self._served_model_ids()
+        if not served:
+            return requested or self._model_name
+        if not requested:
+            return served[0]
+        if requested in served:
+            return requested
+        tail = str(requested).rsplit("/", 1)[-1]
+        if tail in served:
+            return tail
+        return None
 
     async def _await_with_disconnect(
         self, item: _QueueItem, writer: asyncio.StreamWriter, is_stream: bool = False,

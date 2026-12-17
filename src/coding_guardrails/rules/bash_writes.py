@@ -45,6 +45,164 @@ _TEE_RE = re.compile(
 )
 
 
+#: `python -c "open('f','w')..."` / `Path('f').write_text(...)` — a write whose
+#: path is a literal in the code string. Content stays invisible (None).
+_PYTHON_RE = re.compile(r"(?:^|[\s;&|])(?:\S*/)?(?:python[0-9.]*|py)[\s;&|]")
+_PY_OPEN_RE = re.compile(
+    r"""open\(\s*(?P<q>['"])(?P<path>[^'"\n]+)(?P=q)\s*,\s*['"][^'"\n]*[wax][^'"\n]*['"]"""
+)
+_PY_PATH_WRITE_RE = re.compile(
+    r"""Path\(\s*(?P<q>['"])(?P<path>[^'"\n]+)(?P=q)\s*\)\s*\.\s*(?:write_text|write_bytes|open)\s*\("""
+)
+
+#: `echo ...` / `printf ...` — the literal argument is the written content.
+_ECHO_PRINTF_RE = re.compile(r"^\s*(?:\S*/)?(?:echo|printf)\b(?P<args>.*)$")
+
+#: `sed -i ...` flags.
+_SED_INPLACE_RE = re.compile(r"^\s*(?:\S*/)?sed\b(?P<args>.*)$")
+
+
+def split_shell_commands(text: str, seps: str = ";&|") -> list[str]:
+    """Split on unquoted `;` `&` `|` only.
+
+    `sed -i 's/a;b/c/' f; echo "exit:$?"` is TWO commands, and the `;` inside the
+    quotes is part of the script. A plain regex split gets both wrong; the live
+    probe on 2026-12-10 hit exactly this shape (agents append `; echo "exit:$?"`)
+    and the projected path came out as `/tmp/probe.txt;` — a path that does not
+    exist, so the write was silently reclassified as a file *creation*.
+    """
+    parts: list[str] = []
+    current: list[str] = []
+    quote: str | None = None
+    for char in text:
+        if quote is not None:
+            current.append(char)
+            if char == quote:
+                quote = None
+            continue
+        if char in "\"'":
+            quote = char
+            current.append(char)
+            continue
+        if char in seps:
+            parts.append("".join(current))
+            current = []
+            continue
+        current.append(char)
+    parts.append("".join(current))
+    return [part for part in parts if part.strip()]
+
+
+def _heredoc_spans(command: str) -> list[tuple[int, int]]:
+    """Line-index ranges (inclusive) covered by heredoc bodies.
+
+    A body is data, not commands: `x > y` inside `cat > f <<EOF` must not
+    project a write to `y`, and a python snippet quoted in a fixture must not
+    project its `open('f','w')`.
+    """
+    lines = command.splitlines()
+    spans: list[tuple[int, int]] = []
+    for match in _HEREDOC_RE.finditer(command):
+        tag = match.group("tag")
+        marker_line = command.count("\n", 0, match.end())
+        start = marker_line + 1
+        end = None
+        for offset, line in enumerate(lines[start:], start=start):
+            if line.strip() == tag:
+                end = offset - 1
+                break
+        if end is None:
+            end = len(lines) - 1
+        if end >= start:
+            spans.append((start, end))
+    return spans
+
+
+def _in_span(index: int, spans: list[tuple[int, int]]) -> bool:
+    return any(start <= index <= end for start, end in spans)
+
+
+def _literal_shell_text(text: str) -> str | None:
+    """The visible text of a redirect source, or None when it is not literal.
+
+    `echo "hi" > f` writes exactly `hi` plus a newline, so two identical
+    commands write identical content — enough for dup_write to compare them.
+    Anything with a substitution (`$VAR`, `$(...)`, backticks) or a pipe is not
+    visible from the command string; returning None keeps the rule honest
+    rather than hashing a placeholder.
+    """
+    if not text or "$" in text or "`" in text or "$(" in text:
+        return None
+    try:
+        tokens = shlex.split(text)
+    except ValueError:
+        tokens = text.split()
+    # Drop the tool's own flags: `echo -n hi` writes `hi`.
+    literal = [t for t in tokens if not t.startswith("-")]
+    if not literal:
+        return None
+    joined = " ".join(literal)
+    return joined or None
+
+
+def _inplace_sed_writes(line: str) -> list[ShellWrite]:
+    """`sed -i 's/a/b/' f [g]` — in-place edits with invisible content.
+
+    Token-based so a quoted script (`'s/a;b/c/'`) survives, and conservative:
+    it requires the file operands to be literal, plain tokens after the script
+    (no `-e`/`-f` variants, no multiple files it cannot name).
+    """
+    writes: list[ShellWrite] = []
+    for command in split_shell_commands(line):
+        try:
+            tokens = shlex.split(command)
+        except ValueError:
+            continue
+        index = next(
+            (i for i, tok in enumerate(tokens) if tok.rsplit("/", 1)[-1] == "sed"), None
+        )
+        if index is None:
+            continue
+        args = tokens[index + 1:]
+        if any(tok in ("-e", "--expression", "-f", "--file") for tok in args):
+            continue  # script supplied by flag — operand order is ambiguous
+        inplace = any(
+            tok == "--in-place" or tok.startswith("--in-place=") or tok.startswith("-i")
+            for tok in args
+            if tok.startswith("-")
+        )
+        if not inplace:
+            continue
+        operands = [tok for tok in args if not tok.startswith("-")]
+        if len(operands) < 2:
+            continue
+        writes.extend(
+            ShellWrite(path=path, content=None, append=False)
+            for path in operands[1:]
+            if not _is_ignored(path)
+        )
+    return writes
+
+
+def _python_writes(line: str) -> list[ShellWrite]:
+    """Literal-path writes inside a python command string."""
+    writes: list[ShellWrite] = []
+    for command in split_shell_commands(line):
+        if _PYTHON_RE.search(command) is None:
+            continue
+        paths: list[str] = []
+        for match in _PY_OPEN_RE.finditer(command):
+            paths.append(match.group("path"))
+        for match in _PY_PATH_WRITE_RE.finditer(command):
+            paths.append(match.group("path"))
+        writes.extend(
+            ShellWrite(path=p, content=None, append=False)
+            for p in paths
+            if not _is_ignored(p)
+        )
+    return writes
+
+
 @dataclass(frozen=True)
 class ShellWrite:
     """A file write performed by a shell command."""
@@ -118,16 +276,39 @@ def extract_writes(command: str) -> list[ShellWrite]:
       - `cat > f <<'EOF' ...` / `cat >> f <<EOF ...` / `cat <<EOF > f`
       - `tee f <<EOF`, `tee -a f <<EOF`
       - `echo ... > f`, `printf ... > f`, `printf ... >> f`
+      - `tee f` fed by a pipe (content invisible)
+      - `sed -i ... f` (in-place, content invisible)
+      - `python -c "open('f','w')..."` / `Path('f').write_text(...)` literals
       - bare `> f` truncation and `>> f` append
     Returns [] when nothing recognizable is found.
     """
-    if not command or (">" not in command and "<<" not in command):
+    if not command:
         return []
 
     bodies = _heredoc_bodies(command)
+    spans = _heredoc_spans(command)
     writes: list[ShellWrite] = []
 
+    # Line-level scans (sed -i, python literals) run per line so a quoted script
+    # or a `python -c` string containing `;` is not shredded by segment splitting,
+    # and skip heredoc bodies, which are data rather than commands.
+    for index, line in enumerate(command.splitlines()):
+        if _in_span(index, spans):
+            continue
+        writes.extend(_inplace_sed_writes(line))
+        writes.extend(_python_writes(line))
+
+    body_texts = {body for _, body in bodies}
+    body_lines = {
+        line.strip()
+        for body in body_texts
+        for line in body.splitlines()
+        if line.strip()
+    }
+
     for segment in _iter_segments(command):
+        if segment.strip() in body_lines:
+            continue  # heredoc body line, not a command
         redirects = [
             (m.group("op"), _strip_quotes(m.group("target")))
             for m in _REDIRECT_RE.finditer(segment)
@@ -136,14 +317,15 @@ def extract_writes(command: str) -> list[ShellWrite]:
 
         # `tee [-a] file <<EOF` writes without any `>` redirect.
         tee = _TEE_RE.search(segment)
-        if tee is not None and "<<" in segment:
+        if tee is not None:
             target = _strip_quotes(tee.group("target"))
             if not _is_ignored(target):
                 flags = tee.group("flags") or ""
                 append = bool(re.search(r"-\w*a", flags))
                 writes.append(ShellWrite(
                     path=target,
-                    content=bodies[0][1] if bodies else None,
+                    # `tee f <<EOF` carries the body; `cmd | tee f` does not.
+                    content=bodies[0][1] if (bodies and "<<" in segment) else None,
                     append=append,
                 ))
 
@@ -151,12 +333,22 @@ def extract_writes(command: str) -> list[ShellWrite]:
             continue
 
         has_writer = bool(_WRITER_RE.search(segment))
+        echo_text = _ECHO_PRINTF_RE.match(segment)
+        echo_content = (
+            _literal_shell_text(re.split(r"(?:\d?>|&>|\|)",
+                                        echo_text.group("args"))[0])
+            if echo_text is not None else None
+        )
         for op, target in redirects:
             append = op.endswith(">>")
             content: str | None = None
-            if has_writer and bodies:
+            if has_writer and bodies and "<<" in segment:
                 # First heredoc body belongs to the first heredoc on this line.
                 content = bodies[0][1]
+            elif echo_text is not None:
+                # `echo "hi" > f` — the argument text IS the content, which is
+                # what makes dup_write able to compare these redirects at all.
+                content = echo_content
             elif not has_writer:
                 # Bare `> f` truncation — a write with invisible content.
                 content = ""

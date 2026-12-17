@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 
 from coding_guardrails.rules.base import RuleResult, ToolCall
+from coding_guardrails.rules.bash_writes import extract_writes, shell_tool_args
 from coding_guardrails.rules.prerequisites import _tool_matches
 
 # Default trigger/suggest prefixes covering all major agents.
@@ -49,6 +50,19 @@ class SequenceRule:
     def name(self) -> str:
         return "sequencing"
 
+    def _is_writing_shell(self, call: ToolCall) -> bool:
+        """Whether this call is a shell command that writes files.
+
+        A command that writes a file is not a test run: without this guard a
+        heredoc write (`cat > f <<EOF`) matched ``suggest_prefixes`` and
+        CLEARED a pending test nudge instead of arming one — the nudge then
+        never fired for shell-native workers at all.
+        """
+        if not _tool_matches(call.tool, self.suggest_prefixes):
+            return False
+        command = shell_tool_args(call.args)
+        return bool(command) and bool(extract_writes(command))
+
     def check(self, call: ToolCall) -> RuleResult:
         # Trigger: agent just edited/wrote a file
         if _tool_matches(call.tool, self.trigger_prefixes):
@@ -65,7 +79,11 @@ class SequenceRule:
             return RuleResult.allow(call.tool)
 
         # Satisfaction: agent is running a command (might be tests)
-        if self._pending and _tool_matches(call.tool, self.suggest_prefixes):
+        if (
+            self._pending
+            and _tool_matches(call.tool, self.suggest_prefixes)
+            and not self._is_writing_shell(call)
+        ):
             self._pending = False
             self._calls_since_nudge = 0
             return RuleResult.allow(call.tool)
@@ -85,7 +103,11 @@ class SequenceRule:
     def record(self, calls: list[ToolCall]) -> None:
         """Track if suggested follow-up was executed."""
         for call in calls:
-            if self._pending and _tool_matches(call.tool, self.suggest_prefixes):
+            if (
+                self._pending
+                and _tool_matches(call.tool, self.suggest_prefixes)
+                and not self._is_writing_shell(call)
+            ):
                 self._pending = False
                 self._calls_since_nudge = 0
 

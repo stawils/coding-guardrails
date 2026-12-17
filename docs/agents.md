@@ -8,12 +8,12 @@ Just point the agent at the proxy instead of directly at llama-server.
 ```bash
 # Terminal 1: Build + start cg's own llama-server (one-time build)
 coding-guardrails server build
-coding-guardrails server start --model Qwen4-35B-A3B-UD-IQ3_XXS
+coding-guardrails server start --model Qwen4-35B-A3B-UD-IQ3_XXS-dflash2
 
 # Terminal 2: Start proxy
 coding-guardrails serve \
   --backend-url http://localhost:8080 \
-  --model Qwen4-35B-A3B-UD-IQ3_XXS \
+  --model Qwen4-35B-A3B-UD-IQ3_XXS-dflash2 \
   --port 8081
 
 # Terminal 3: Start your agent pointing at :8081
@@ -28,7 +28,7 @@ Set `api_base` to the proxy URL:
 
 ```yaml
 # In Pi's config
-model: "Qwen4-35B-A3B-UD-IQ3_XXS"
+model: "Qwen4-35B-A3B-UD-IQ3_XXS-dflash2"
 api_base: "http://localhost:8081/v1"
 ```
 
@@ -37,7 +37,7 @@ api_base: "http://localhost:8081/v1"
 ```bash
 export OPENAI_API_BASE=http://localhost:8081/v1
 export OPENAI_API_KEY=not-needed
-aider --model openai/Qwen4-35B-A3B-UD-IQ3_XXS
+aider --model openai/Qwen4-35B-A3B-UD-IQ3_XXS-dflash2
 ```
 
 ## Continue (VS Code)
@@ -49,7 +49,7 @@ In `~/.continue/config.json`:
   "models": [{
     "title": "coding-guardrails",
     "provider": "openai",
-    "model": "Qwen4-35B-A3B-UD-IQ3_XXS",
+    "model": "Qwen4-35B-A3B-UD-IQ3_XXS-dflash2",
     "apiBase": "http://localhost:8081/v1",
     "apiKey": "not-needed"
   }]
@@ -60,7 +60,7 @@ In `~/.continue/config.json`:
 
 In VS Code settings, set:
 - API Base: `http://localhost:8081/v1`
-- Model: `Qwen4-35B-A3B-UD-IQ3_XXS`
+- Model: `Qwen4-35B-A3B-UD-IQ3_XXS-dflash2`
 - API Key: any non-empty string
 
 ## Claude Code (Anthropic CLI)
@@ -73,7 +73,7 @@ export OPENAI_API_KEY=not-needed
 export OPENAI_BASE_URL=http://localhost:8081/v1
 
 # Run Claude Code with the custom provider
-claude --model openai/Qwen4-35B-A3B-UD-IQ3_XXS
+claude --model openai/Qwen4-35B-A3B-UD-IQ3_XXS-dflash2
 ```
 
 Or in your project's `.claude/settings.json`:
@@ -87,7 +87,7 @@ Or in your project's `.claude/settings.json`:
 }
 ```
 
-Then use `claude --model openai/Qwen4-35B-A3B-UD-IQ3_XXS`.
+Then use `claude --model openai/Qwen4-35B-A3B-UD-IQ3_XXS-dflash2`.
 
 ## OpenCode (Terminal AI)
 
@@ -107,7 +107,7 @@ Edit `~/.config/opencode/opencode.json`:
       },
       "models": {
         "qwen": {
-          "name": "Qwen4-35B-A3B-UD-IQ3_XXS",
+          "name": "Qwen4-35B-A3B-UD-IQ3_XXS-dflash2",
           "_launch": true
         }
       }
@@ -131,8 +131,8 @@ Any agent that supports custom OpenAI API base URLs should work. Set:
 requests always kept thinking; plain (no-tool) requests used to have it forced
 off, because reasoning models like the base Qwen3.8-27B would burn the budget on
 reasoning that was then discarded. The shipped default is now
-`Qwen4-35B-A3B-UD-IQ3_XXS` (and `Qwen3.8-27B-pi-adapted` before it), both of
-which reason by design, so `--auto-no-thinking` defaults to **off** and the
+`Qwen4-35B-A3B-UD-IQ3_XXS-dflash2` (Qwen4-35B-A3B MTP and
+`Qwen3.8-27B-pi-adapted` before it), which reasons by design, so `--auto-no-thinking` defaults to **off** and the
 proxy no longer rewrites `enable_thinking`.
 
 Consequence to know about: a plain request now spends tokens thinking. Give a
@@ -146,7 +146,7 @@ To force thinking OFF (token-bound generation), opt out per request (any one wor
 # 1) Simplest — model-native thinking on
 curl -s http://127.0.0.1:8081/v1/chat/completions \
   -H 'Content-Type: application/json' \
-  -d '{"model":"Qwen4-35B-A3B-UD-IQ3_XXS",
+  -d '{"model":"Qwen4-35B-A3B-UD-IQ3_XXS-dflash2",
        "messages":[{"role":"user","content":"Design a migration plan for X"}],
        "chat_template_kwargs":{"enable_thinking":true}}'
 

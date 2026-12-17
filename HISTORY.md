@@ -1,5 +1,32 @@
 # Session History
 
+## 2026-12-17 — v0.31.0: Qwen4 DFlash2 default; pin main b13382; model guard, streaming usage, shell read/write projection
+
+- **Default switched to `Qwen4-35B-A3B-UD-IQ3_XXS-dflash2`** in `cg up`/`cg serve`
+  (`cli.py` fallback) and `list_profiles()` ordering; systemd unit and pi's
+  `models.json`/`settings.json` now point at it. MTP sibling `Qwen4-35B-A3B-UD-IQ3_XXS`
+  remains available.
+- **llama.cpp `main` pin bumped** `74e7f44650` → **`6d44fea7e`** (`b13382`, Qwen4-35B-A3B
+  DFlash2 `target_feature_tap` fix, #33695); 413 commits of upstream qwen4exp/model fixes.
+  Build gotcha documented: a CMake cache reset can drop `-DGGML_CUDA=ON`; rebuild once more
+  and verify `GGML_CUDA:BOOL=ON` (and no "no usable GPU found" in the server log).
+- **New drafter plumbing**: `DRAFTERS["Qwen4-35B-A3B-DFlash2-Q8_0"]` (foobarbif Q8_0,
+  sha256 `1e439e77…`, RadixArk weights, Apache-2.0) + sibling profile. Added
+  stdlib `server/gguf_kv.py` metadata patcher; `download_drafter` verifies sha256 and
+  adds the missing `dflash.target_feature_tap=attn_input` + `tokenizer.ggml.pre=qwen4`.
+  Without the tap, acceptance drops 0.575 → 0.372 (~222 → ~157 tok/s).
+- **Measured 2026-12-17**: RTX 3090 Ti, 131K q8_0 KV — process VRAM 18,600 MiB DFlash2
+  vs 18,960 MiB MTP; warmed 256-token code prompt ~222 tok/s vs ~142-155 MTP (acceptance
+  0.575, mean accepted 5.0). Full 150-run Forge eval: **150/150 completion, 150/150
+  accuracy, 957.5 s** (MTP runs on the new pin: 149/150 twice, 862.4/922.5 s; old MTP
+  baseline 150/150 in 933.5 s).
+- **Carried in this release** (pre-existing tested working-tree work): strict model-id
+  validation in the proxy (`--allow-any-model` escape hatch), streaming usage chunks,
+  shell-hidden read/write projection (`rules/bash_reads.py`, `bash_writes.py`),
+  sequencing edit-class membership, and their tests + CLAUDE docs.
+- Full suite: **966 passed**; ruff clean. README rewritten for PyPI/GitHub with
+  current defaults, rules, model matrix, eval table, and operational limits.
+
 ## 2026-12-10 — v0.30.1: pin `forge-guardrails<0.10` (v0.30.0's CI resolved 0.11.0)
 
 - v0.30.0's tag CI run failed in 17 s: `uv pip install` resolved

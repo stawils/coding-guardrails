@@ -19,6 +19,7 @@ from coding_guardrails.rules.base import (
     RuleResult,
     ToolCall,
 )
+from coding_guardrails.rules.bash_reads import extract_reads
 from coding_guardrails.rules.bash_writes import extract_writes, shell_tool_args
 from coding_guardrails.rules.commands import CommandSafetyRule
 from coding_guardrails.rules.loop_detection import LoopDetectionRule
@@ -350,7 +351,12 @@ class CodingGuardrails:
     #: Rules that gate file edits and can therefore judge a write hidden in a
     #: shell command. Anything else (command_safety, network, loop_detection,
     #: session_budget, ...) already saw the raw command and must not double-fire.
-    _EDIT_CLASS_RULES = ("prerequisites", "path_safety", "sensitive_files", "dup_write", "lint")
+    #: `sequencing` is in: a heredoc write is an edit, so it must arm the
+    #: test-after-change nudge the same way a `write` call does.
+    _EDIT_CLASS_RULES = (
+        "prerequisites", "path_safety", "sensitive_files", "dup_write", "lint",
+        "sequencing",
+    )
 
     def _shell_writes_as_edits(self, call: ToolCall) -> list[ToolCall]:
         """Project file writes hidden in a shell command into edit-class calls.
@@ -376,6 +382,26 @@ class CodingGuardrails:
                 args["content"] = write.content
             out.append(ToolCall(tool="write", args=args))
         return out
+
+    def _shell_reads_as_reads(self, call: ToolCall) -> list[ToolCall]:
+        """Project file reads hidden in a shell command into `read` calls.
+
+        The mirror of :meth:`_shell_writes_as_edits`: `cat src/app.py` reads a
+        file without the `read` tool, so `prerequisites` recorded nothing and a
+        later edit was nudged for "editing without reading". Shell-native
+        workers read this way by default (measured 2026-11-22 / 2026-12-10).
+        """
+        tool_lower = call.tool.lower()
+        if not any(kw in tool_lower for kw in ("bash", "shell", "exec", "run", "command")):
+            return []
+        command = shell_tool_args(call.args)
+        if not command:
+            return []
+        return [
+            ToolCall(tool="read", args={"path": path})
+            for path in extract_reads(command)
+            if path
+        ]
 
     def _active_rules(self) -> list[Rule]:
         """Return list of non-None rules."""
@@ -522,6 +548,7 @@ class CodingGuardrails:
         expanded: list[ToolCall] = list(calls)
         for call in calls:
             expanded.extend(self._shell_writes_as_edits(call))
+            expanded.extend(self._shell_reads_as_reads(call))
         for rule in self._active_rules():
             rule.record(expanded)
 

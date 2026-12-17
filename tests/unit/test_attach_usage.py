@@ -6,7 +6,7 @@ subagent token accounting read exactly those zeros.
 """
 from types import SimpleNamespace
 
-from coding_guardrails.proxy.handler import attach_usage
+from coding_guardrails.proxy.handler import attach_usage, attach_usage_to_events
 
 
 def _payload(usage=None):
@@ -70,3 +70,55 @@ class TestAttachUsage:
         client = _client({0: SimpleNamespace(prompt_tokens=0, completion_tokens=0, total_tokens=0)})
         out = attach_usage(_payload({"total_tokens": 0}), client)
         assert out["usage"] == {"total_tokens": 0}
+
+
+class TestAttachUsageToEvents:
+    """Streaming clients saw no usage at all: forge's SSE converters hardcode
+    zeros, and attach_usage deliberately ignores event lists. pi asks for
+    ``stream_options.include_usage`` and was reading those zeros into subagent
+    accounting (measured 2026-12-10: meta.usage all zeros, direct curl fine)."""
+
+    @staticmethod
+    def _events():
+        return [
+            {"id": "chatcmpl-a", "object": "chat.completion.chunk", "created": 123,
+             "model": "Qwen4", "choices": [{"index": 0, "delta": {"content": "hi"}}]},
+        ]
+
+    def test_usage_chunk_is_appended_before_done(self):
+        events = self._events()
+        client = _client({0: SimpleNamespace(prompt_tokens=17, completion_tokens=5, total_tokens=22)})
+        out = attach_usage_to_events(events, client)
+        assert len(out) == 2
+        assert out[-1]["usage"] == {"prompt_tokens": 17, "completion_tokens": 5, "total_tokens": 22}
+        assert out[-1]["choices"] == []  # spec: usage chunk carries no choices
+
+    def test_usage_chunk_reuses_the_stream_identity(self):
+        out = attach_usage_to_events(self._events(), _client({0: {"total_tokens": 3}}))
+        assert out[-1]["id"] == "chatcmpl-a"
+        assert out[-1]["model"] == "Qwen4"
+        assert out[-1]["object"] == "chat.completion.chunk"
+        assert out[-1]["created"] == 123
+
+    def test_not_requested_leaves_events_untouched(self):
+        events = self._events()
+        client = _client({0: SimpleNamespace(prompt_tokens=1, completion_tokens=1, total_tokens=2)})
+        assert attach_usage_to_events(events, client, requested=False) is events
+
+    def test_no_capture_appends_nothing(self):
+        events = self._events()
+        assert attach_usage_to_events(events, _client({})) is events
+
+    def test_existing_nonzero_usage_is_not_duplicated(self):
+        events = self._events()
+        events[0]["usage"] = {"prompt_tokens": 4, "completion_tokens": 1, "total_tokens": 5}
+        client = _client({0: SimpleNamespace(prompt_tokens=99, completion_tokens=99, total_tokens=198)})
+        out = attach_usage_to_events(events, client)
+        assert out is events
+        assert len(out) == 1
+
+    def test_empty_event_list_is_safe(self):
+        assert attach_usage_to_events([], _client({0: {"total_tokens": 5}})) == []
+
+    def test_non_list_payload_untouched(self):
+        assert attach_usage_to_events({"a": 1}, _client({0: {"total_tokens": 5}})) == {"a": 1}

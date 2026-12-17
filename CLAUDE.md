@@ -125,6 +125,102 @@ died at import with `ImportError: cannot import name 'fold_and_serialize'`.
 Porting to the 0.11 surface is a Layer-1 rewrite, not a rename — re-measure before
 raising the ceiling.
 
+### Model identity is validated at the boundary
+
+The proxy used to forward whatever `model` string arrived. With a single-model
+llama-server the name is ignored, so a typo'd id, a job label, or pi's
+double-prefixed `coding-guardrails/coding-guardrails/<id>` all returned **HTTP 200**
+— measured 2026-12-10: `model: "totally-bogus-model"` → 200, indistinguishable
+from a correct request.
+
+Now `GuardrailProxyServer._resolve_model` maps the request to a served id or the
+request fails **before** the queue or the GPU is touched:
+
+- exact served id → accepted;
+- the id behind any number of provider prefixes → accepted, rewritten to the
+  served id, and logged as `WARNING: model '...' resolved to served id '...'
+  (prefix stripped)` — the prefix form is real (pi's subagent tool emits it), so
+  it must work, but it must not be silent;
+- anything else → **400** `Unknown model '...'. This proxy serves: <ids>`;
+- no `model` field → the first served id (OpenAI-shaped clients always send one).
+
+`serve --allow-any-model` restores the old accept-anything behaviour (needed only
+by clients that label requests with a job name — the 2026-11-22 Inkling eval did).
+Do not reach for it to silence the warning: the warning is the bug report.
+`eval/scripts/run_forge_eval.py` now adopts the id from `GET /v1/models` when
+`--model` is omitted, so its label and request id track the running proxy on
+their own.
+
+Pi-side root cause, for the record: `~/.pi/agent/models.json` entries under the
+`coding-guardrails` provider carry ids that already include the provider prefix
+(`"id": "coding-guardrails/Qwen4-..."`). Pi composes `provider/id`, so every
+model id doubles and the bare id is unresolvable. Correct ids are bare; the
+proxy tolerates both while that file stays as it is.
+
+### Usage must survive streaming too
+
+`attach_usage` carried the backend's token counts onto **non-streaming** bodies
+and deliberately skipped SSE event lists — where forge's converters hardcode
+`usage` to zeros on every chunk. A streaming client therefore saw no usage at
+all, even though the proxy buffers the response and has the numbers. That is how
+pi's subagent accounting read zeros (`meta.usage` all-zero, measured 2026-12-10).
+
+`attach_usage_to_events` appends the spec-shaped usage chunk — empty `choices`,
+usage object, `id`/`model`/`created` copied from the stream — immediately before
+`data: [DONE]`, and only when the client asked (`stream_options.include_usage`).
+Both paths share one extractor (`_client_usage`), which never invents counts.
+Verified live: with the option the last chunk is
+`{"object": "chat.completion.chunk", "choices": [], "usage": {...}}`; without it
+no `usage` appears; a pi subagent run afterwards recorded `input 7363 / output 320`
+instead of zeros.
+
+### Shell-hidden edits and reads are projected, not ignored
+
+An agent that writes with `cat > f <<EOF` and reads with `cat f` never touches the
+`write`/`read` tools, so the edit-class rules saw nothing. Measured 2026-11-22: an
+Inkling worker wrote both its files by heredoc and **0 of 3 edit-class rules applied**.
+
+`rules/bash_writes.py` (`extract_writes`) and `rules/bash_reads.py` (`extract_reads`)
+turn a command into the writes/reads it performs; `middleware` re-checks the writes
+against `_EDIT_CLASS_RULES` and records the reads as `read` calls. Recognized shapes:
+
+| kind | shapes | content |
+|---|---|---|
+| write | `cat > f <<EOF`, `cat <<EOF > f`, `tee f <<EOF` | heredoc body |
+| write | `echo/printf ... > f`, `>> f` | literal argument text (`None` if it has `$`, backticks) |
+| write | `cmd \| tee f` | `None` (invisible) |
+| write | `sed -i ... f`, `sed -i.bak ... f` | `None` — in-place |
+| write | `python -c "open('f','w')..."`, `Path('f').write_text(...)` | `None` |
+| read | `cat/head/tail/less/more/bat/nl/xxd/od [flags] f`, `sed [-n] 'script' f` | — |
+
+Guards that keep this honest: **heredoc bodies are data, never commands** (a body
+line `open('x','w')` projects nothing, and a later heredoc's body never attaches to
+an earlier `echo`); globs, `$VAR` and stdin are not named; `sed -i` is a write, never
+a read; a `write` projection with invisible content carries `content=None`, which
+`dup_write` correctly skips.
+
+`split_shell_commands` splits on unquoted `;` `&` `|` only. This is load-bearing:
+an agent writes `sed -i 's/a/b/' f; echo "exit:$?"`, and a naive split yields the
+path `f;` — which does not exist, so the write was silently reclassified as a file
+*creation* and prerequisites exempted it. Found by a live probe on 2026-12-10, not
+by the unit tests; there are now regression tests for the `;`-chained shape and for
+a semicolon inside the sed script.
+
+Note on escalation: `PrerequisiteRule.record` resets its violation counter on every
+executed call, so a nudged-but-executed edit never accumulates toward the block
+threshold — that holds for the `write` tool too. Shell writes are now *seen* (live:
+`NUDGE bash(...) | prerequisites - shell write -> /tmp/guardprobe.txt`), and a `cat`
+of the same file clears the nudge on the next turn (verified the same way).
+
+`sequencing` joined `_EDIT_CLASS_RULES`, and it now refuses to count a *writing*
+shell command as "ran the tests": `bash` is in `suggest_prefixes`, so a heredoc write
+used to **clear** a pending test nudge instead of arming one.
+
+Still uncovered by design: writes from programs that compute their own paths
+(`python script.py`, `make`, `npm run`). Those are not visible in the command string,
+and a false positive would block a legitimate command — a miss costs coverage, a
+false positive costs the workflow.
+
 ### Nudges vs Blocks
 
 - **Nudge**: advisory — the call proceeds, message is logged. Only visible if the agent's runner supports nudge injection (Forge does for its own evals). For streaming agents (Pi), nudges are silently logged.
@@ -224,18 +320,20 @@ $LLAMA \
   -c 98304 -ngl 99 --host 127.0.0.1 --port 8080 \
   --jinja --flash-attn auto -ctk q4_0 -ctv q4_0 -ub 128 -np 1 -v
 
-# Qwen4-35B-A3B UD-IQ3_XXS (NEW 2026-12-09 — MoE 35B/3B-active, 131K ctx, MTP built in)
-#   Apache-2.0, released 2026-12-04, arch `qwen4exp`: 40 layers = 10 blocks of 3
-#   Gated DeltaNet + 1 Qwen Sparse Attention; 256 experts (top-8 + shared).
-#   Two tables ride INSIDE the GGUF: a 20B n-gram "engram" (layer 2) and a 2B MTP
-#   head — no drafter file, unlike the Qwen3.8 DSpine profiles.
-#   MEASURED 2026-12-09 (this box, 131072 ctx, q8_0 KV, --lazy-mode on): boot 30 s;
-#   device 16.9 GB model + 1.86 GB ctx + 0.37 GB compute; nvidia-smi 21,812 MiB on
-#   a 3,614 MiB desktop base (17.77 GiB incremental, gate 18.2). Decode 86 tok/s
-#   MTP off, 92-123 with it (depth 1 vs 2 inside the noise, n=2). Prefill
-#   1,460-1,840 tok/s up to a 117,641-token prompt. Tool calls held at 104,649
-#   tokens, needle found at 117,641 — no context cliff. Turn latency through the
-#   proxy 1.0-2.0 s.
+# Qwen4-35B-A3B UD-IQ3_XXS-dflash2 (DEFAULT since 2026-12-17 — MoE 35B/3B-active,
+#   131K ctx, external DFlash2 Q8_0 drafter; pin main b13382 / 6d44fea7e)
+#   Apache-2.0 target, released 2026-12-04, arch `qwen4exp`: 40 layers = 10 blocks
+#   of 3 Gated DeltaNet + 1 Qwen Sparse Attention; 256 experts (top-8 + shared).
+#   Two tables ride inside the target GGUF: a 20B n-gram "engram" (layer 2) and a
+#   2B MTP head (unused when DFlash2 is attached). DFlash2 is the RadixArk
+#   5-layer block drafter (Q8_0 431 MB, block_size 8, --spec-draft-n-max 7).
+#   MEASURED 2026-12-17 (this box, 131072 ctx, q8_0 KV, --lazy-mode on):
+#   DFlash2 VRAM 18,600 MiB vs MTP 18,960; warmed 256-token decode ~222 tok/s
+#   vs ~142-155 MTP (acceptance 0.575, mean accepted 5.0). Full 150-run Forge
+#   eval: 150/150 completion, 150/150 accuracy, 957.5 s — parity, MTP slightly
+#   faster on short-turn Forge (933.5 s best). Prefill/tool-call/needle numbers
+#   from the MTP sibling (2026-12-09): prefill 1,460-1,840 tok/s; tool call held
+#   at 104,649 tokens, needle at 117,641 — no context cliff.
 #   CTX MATH: 14.2 MB per 1K tokens at q8_0 (DeltaNet state included) => 131K is
 #   ~1.86 GB and ~170K is this quant's ceiling. 262K needs a 2-bit build
 #   (UD-IQ2_M, top-1 88.0 vs 89.96) — not downloaded.
@@ -243,13 +341,21 @@ $LLAMA \
 #   nested inside chat_template_kwargs => HTTP 500. handler._sanitize_reasoning_effort
 #   hoists it top-level and maps to the profile's declared levels.
 #   Two shards: shard 2 IS the engram, both must sit in the same directory.
-coding-guardrails server start -m Qwen4-35B-A3B-UD-IQ3_XXS
+#   The published DFlash2 GGUF predates b13382 and lacks target_feature_tap;
+#   download_drafter verifies sha256 and patches it via server/gguf_kv.py.
+coding-guardrails server start -m Qwen4-35B-A3B-UD-IQ3_XXS-dflash2
 #   (raw equivalent)
 $LLAMA \
   -m ~/.local/share/coding-guardrails/models/Qwen4-35B-A3B-GGUF/UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf \
   -c 131072 -ngl 99 --host 127.0.0.1 --port 8080 \
   --jinja --flash-attn auto -ctk q8_0 -ctv q8_0 -np 1 \
-  --lazy-mode on --spec-type draft-mtp --spec-draft-n-max 2 -ub 128
+  --lazy-mode on -ub 128 \
+  -md ~/.local/share/coding-guardrails/models/Qwen4-35B-A3B-DFlash2-GGUF/dflash2-Qwen4-35B-A3B-Q8_0.gguf \
+  --spec-type draft-dflash2 --spec-draft-n-max 7 --spec-draft-ngl 99 \
+  --spec-draft-type-k q8_0 --spec-draft-type-v q8_0
+#   MTP sibling (previous default 2026-12-10 → 2026-12-17):
+#   coding-guardrails server start -m Qwen4-35B-A3B-UD-IQ3_XXS
+#   raw: same target, replace -md/--spec-* with --spec-type draft-mtp --spec-draft-n-max 2
 
 # Flint UD-Q3_K_XL (fast MoE tier — 39.8B total / 2.5B active, 128K ctx)
 #   Recursive Flint, released 2026-10-21, Apache-2.0. 49 layers (2 dense + 47 MoE,
@@ -378,18 +484,26 @@ coding-guardrails serve \
 
 ### Notes
 
-- **Qwen4-35B-A3B-UD-IQ3_XXS (DEFAULT since 2026-12-10)**: MoE 35B total / 3B active,
-  Apache-2.0, arch `qwen4exp` (10 blocks of 3 Gated DeltaNet + 1 Qwen Sparse Attention),
-  256 experts top-8 + shared, 131072 ctx at q8_0 KV, MTP head inside the GGUF (no drafter).
-  Full 150-run Forge eval through the proxy: **150/150 completion, 150/150 accuracy in
-  933.5 s** (`eval/runs/2026-12-10_075412Z`) — every one of the 30 scenarios 5/5, 2.18x
-  faster than Qwen3.8-27B+DSpine and 4.47x faster than Inkling 2 Mini. It is `cg up`'s
-  default model, and `list_profiles()` puts it first. Two GGUF shards (17.21 GB weights +
-  11.52 GB engram) must sit in one directory; `--lazy-mode on` keeps the engram off the
-  GPU (host RSS ~11.8 GB). VRAM 21,812 MiB used / gate 18.2 GB incremental on a 3.6 GB
-  desktop. `reasoning_efforts=("off","low","high","xhigh")` — the template 400s on
-  "medium" and 500s if the value is nested in `chat_template_kwargs`, both normalized by
+- **Qwen4-35B-A3B-UD-IQ3_XXS-dflash2 (DEFAULT since 2026-12-17)**: the Qwen4 target
+  (MoE 35B total / 3B active, Apache-2.0, arch `qwen4exp`, 131072 ctx at q8_0 KV) plus
+  the RadixArk 5-layer DFlash2 drafter (Q8_0 431 MB, block_size 8, `--spec-draft-n-max 7`).
+  Needs main pin ≥ `6d44fea7e` (b13382 tap fix); uses `server/gguf_kv.py` to patch the
+  published GGUF's missing `dflash.target_feature_tap=attn_input` (and
+  `tokenizer.ggml.pre=qwen4`) after sha256 verification; without it acceptance falls to
+  0.372. Measured 18,600 MiB process VRAM vs 18,960 MTP; warmed 256-token decode ~222 vs
+  ~142-155 tok/s (acceptance 0.575, mean accepted 5.0). Full 150-run Forge eval:
+  **150/150 completion, 150/150 accuracy in 957.5 s** (`eval/runs/2026-12-17_151227Z`) —
+  parity with MTP, which is slightly faster on the short-turn Forge workflow. It is
+  `cg up`'s default model, systemd runs it on :8081, and `list_profiles()` puts it first.
+  Two target shards (17.21 GB weights + 11.52 GB engram) must sit in one directory;
+  `--lazy-mode on` keeps the engram off the GPU (host RSS ~11.8 GB).
+  `reasoning_efforts=("off","low","high","xhigh")` — the template 400s on "medium" and
+  500s if the value is nested in `chat_template_kwargs`, both normalized by
   `handler._sanitize_reasoning_effort`.
+- **Qwen4-35B-A3B-UD-IQ3_XXS (MTP sibling, previous default 2026-12-10 → 2026-12-17)**:
+  same target without the external drafter; MTP head inside the GGUF; 150/150 / 150/150
+  in 933.5 s (`2026-12-10_075412Z`). Use it when no drafter download is wanted or for
+  the best Forge-suite wall time; profile and source unchanged.
 - **Qwen3.8-27B-pi-adapted (previous default, 2026-11-19 → 2026-12-10)**: a 319 MB F16 LoRA
   (`harness-hub/Qwen3.8-27B-pi-adapted-GGUF`) over the UD-Q3_K_XL base, RL-trained (AsyncGRPO,
   LoRA r=32 all-linear) *inside* unmodified pi. Card: SWE-bench Pro hard-51 39.2% -> 64.7%,
@@ -465,7 +579,8 @@ coding-guardrails serve \
   length; 98K clean). That profile therefore ships `context_budget=120000`
   (TieredCompact at ~90K). Long-horizon *quality* at 90K is still unmeasured — the probe
   only proves the model does not fall back to prose. Probe: eval/scripts/probe_longctx.py.
-  **Qwen4-35B-A3B (default since 2026-12-10)** holds tool calls at 104,649 prompt tokens and
+  **Qwen4-35B-A3B (default since 2026-12-17 as DFlash2; MTP sibling since 2026-12-10)**
+  holds tool calls at 104,649 prompt tokens and
   retrieves a needle at 117,641 (2026-12-09), so its profile ships `context_budget=110000`
   (TieredCompact ~82K). Same caveat: shape and retrieval are proved, quality at 100K is not.
 - `recommended_sampling=False` — model not in Forge's registry
@@ -508,10 +623,12 @@ python eval/scripts/run_security_eval.py --exfil-battery -v \
 
 Results go to `eval/runs/<timestamp>/` (gitignored).
 
-**Best result: 150/150 completion (100%) AND 150/150 accuracy (100%)** — **Qwen4-35B-A3B UD-IQ3_XXS,
-2026-12-10, 933.5 s (15.6 min)**: every one of the 30 scenarios 5/5, at 3-bit, 131K ctx, tuneable
-MTP. It is the fastest run on record with a perfect score — 2.18x faster than Qwen3.8-27B+DSpine
-(2030.7 s, 149/150) and 4.47x faster than the previous perfect run. The proxy needed exactly one
+**Best result: 150/150 completion (100%) AND 150/150 accuracy (100%)** — **Qwen4-35B-A3B
+(DFlash2 default since 2026-12-17: 957.5 s / 16.0 min; MTP sibling: 933.5 s / 15.6 min,
+2026-12-10)**: every one of the 30 scenarios 5/5, at 3-bit, 131K ctx. The MTP run is the
+fastest on record — 2.18x faster than Qwen3.8-27B+DSpine (2030.7 s, 149/150) and 4.47x
+faster than the previous perfect run; DFlash2 hits the same 150/150 with ~1.4-1.5x
+warmer long-decode speed and slightly lower VRAM. The proxy needed exactly one
 change to serve it (the reasoning_effort guard), which is the strongest evidence yet that the
 harness, not the model, is what was flaky on older models.** Inkling 2 Mini also scored 150/150
 (26.4B/3.4B-active looped MoE) on 2026-11-22, 69.5 min wall (4172.8s), every one of the 30

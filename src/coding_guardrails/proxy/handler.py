@@ -79,7 +79,8 @@ def attach_usage(payload: Any, client: Any) -> Any:
     (keyed by slot); copy them here at the boundary.
 
     Deliberately conservative:
-    - non-dict payloads (SSE event lists) are returned untouched;
+    - non-dict payloads (SSE event lists) are returned untouched here; the
+      streaming equivalent is :func:`attach_usage_to_events`;
     - a payload that already carries a non-zero total is left alone, so a
       backend that does report usage end-to-end is never second-guessed;
     - if forge captured nothing (backend without a usage field), the payload
@@ -97,15 +98,31 @@ def attach_usage(payload: Any, client: Any) -> Any:
     if isinstance(existing, dict) and (existing.get("total_tokens") or 0) > 0:
         return payload
 
+    usage = _client_usage(client)
+    if usage is None:
+        return payload
+
+    payload["usage"] = usage
+    return payload
+
+
+def _client_usage(client: Any) -> dict[str, Any] | None:
+    """The backend's token counts for the last inference, as an OpenAI usage dict.
+
+    Single source of truth for both response shapes: the non-streaming body
+    (:func:`attach_usage`) and the trailing SSE chunk (:func:`attach_usage_to_events`).
+    Returns ``None`` when forge captured nothing, so the caller keeps its own
+    zeros rather than inventing counts.
+    """
     raw = getattr(client, "last_usage", None)
     if not isinstance(raw, dict) or not raw:
-        return payload
+        return None
 
     usage = raw.get(0)
     if usage is None:
         usage = next(iter(raw.values()), None)
     if usage is None:
-        return payload
+        return None
 
     def _count(name: str) -> int:
         if isinstance(usage, dict):
@@ -116,7 +133,7 @@ def attach_usage(payload: Any, client: Any) -> Any:
     completion = _count("completion_tokens")
     total = _count("total_tokens") or (prompt + completion)
     if prompt == 0 and completion == 0:
-        return payload
+        return None
 
     out = {
         "prompt_tokens": prompt,
@@ -127,9 +144,52 @@ def attach_usage(payload: Any, client: Any) -> Any:
     cached = _count("cache_read_input_tokens")
     if cached:
         out["prompt_tokens_details"] = {"cached_tokens": cached}
+    return out
 
-    payload["usage"] = out
-    return payload
+
+def attach_usage_to_events(
+    events: Any, client: Any, requested: bool = True
+) -> Any:
+    """Append the OpenAI usage chunk to a streaming response's event list.
+
+    forge's SSE converters hardcode ``usage`` to zeros on every chunk, so a
+    streaming client saw no token counts at all even though the proxy buffers
+    the response and therefore *has* the backend's numbers. pi asks for them
+    (``stream_options.include_usage``) and read zeros into subagent accounting.
+
+    Per the OpenAI spec the usage chunk is an empty-``choices`` event placed
+    just before ``[DONE]``, and it is only sent when the client opted in — so
+    ``requested=False`` returns the events untouched. A list that already
+    carries a non-zero usage anywhere is left alone (never second-guess a
+    backend that reports usage end to end).
+    """
+    if not requested or not isinstance(events, list) or not events:
+        return events
+
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        existing = event.get("usage")
+        if isinstance(existing, dict) and (existing.get("total_tokens") or 0) > 0:
+            return events
+
+    usage = _client_usage(client)
+    if usage is None:
+        return events
+
+    # Copy the identifying fields from the last real chunk so the usage event is
+    # indistinguishable from the stream it belongs to (id/model must match).
+    template = next((e for e in reversed(events) if isinstance(e, dict)), {})
+    chunk = {
+        "id": template.get("id", f"chatcmpl-{uuid.uuid4().hex[:12]}"),
+        "object": "chat.completion.chunk",
+        "created": template.get("created", int(time.time())),
+        "model": template.get("model", "coding-guardrails"),
+        "choices": [],
+        "usage": usage,
+    }
+    return [*events, chunk]
+
 
 # OpenAI-compatible top-level body fields plumbed from inbound to client.
 # Note: max_tokens / n_predict are handled by SafeLlamafileClient, not here.
@@ -547,25 +607,25 @@ async def handle_chat_completions(
     if not has_assistant:
         _reset_conversation_state(guardrails)
 
-    # Preprocess messages to fix patterns that confuse local models.
-    # Pi sends empty user messages ("\n") as "continue" signals and includes
-    # assistant text responses in history. Both cause Qwen3.5-9B to return
-    # text instead of tool calls. Fix: replace empty users, strip assistant text.
+    # Normalize empty user messages to continue signals. Pi sends empty user
+    # messages ("\n") as "continue" signals, which local models otherwise see
+    # as an empty turn.
+    #
+    # Do NOT strip assistant text-only messages from history. They are the
+    # conversation's prior answers; dropping them leaves a run of consecutive
+    # user messages with no replies in between, so the model treats older user
+    # turns as unanswered and re-answers them on every request (chat flow
+    # breaks). The tool-call enforcement prompt already steers tool loops;
+    # history must stay intact.
     if request_tools:
         cleaned = []
         for m in openai_messages:
             role = m.get("role", "")
             content = m.get("content", "")
-            tc = m.get("tool_calls")
 
             # Replace empty/trivial user messages
             if role == "user" and (not content or (isinstance(content, str) and content.strip() == "")):
                 m = {**m, "content": "Continue working."}
-
-            # Remove assistant text-only responses (no tool_calls)
-            # These teach the model to respond with text
-            if role == "assistant" and not tc and isinstance(content, str) and content.strip():
-                continue
 
             cleaned.append(m)
         openai_messages = cleaned

@@ -7,8 +7,8 @@ optimized for local inference with llama-server on consumer GPUs.
 
 | Model | Quant | Size | VRAM | Context | Active | Arch | Speed |
 |---|---|---|---|---|---|---|---|
-| **Qwen4-35B-A3B** (profile `Qwen4-35B-A3B-UD-IQ3_XXS`) ⭐ default | UD-IQ3_XXS (**MTP** head, engram on disk) | 28.73 GB (17.21 + 11.52 engram) | 18.2 GB | **131K** (q8_0 KV) | 3B | MoE (35B total, DeltaNet+QSA) | **86-123 tok/s** decode, 1,460-1,840 tok/s prefill |
-| Qwen4-35B-A3B + **DFlash2** (profile `Qwen4-35B-A3B-UD-IQ3_XXS-dflash2`) | UD-IQ3_XXS + **DFlash2 Q8_0** drafter | 28.73 + 0.43 GB | 18.2 GB | **131K** (q8_0 KV) | 3B | MoE + 5-layer block drafter | **~222 tok/s** warmed decode (256-token prompt), acceptance 0.575 |
+| **Qwen4-35B-A3B + DFlash2** (profile `Qwen4-35B-A3B-UD-IQ3_XXS-dflash2`) ⭐ default | UD-IQ3_XXS + **DFlash2 Q8_0** drafter | 28.73 + 0.43 GB | 18.2 GB | **131K** (q8_0 KV) | 3B | MoE + 5-layer block drafter | **~222 tok/s** warmed decode (256-token prompt), acceptance 0.575 |
+| Qwen4-35B-A3B (profile `Qwen4-35B-A3B-UD-IQ3_XXS`) | UD-IQ3_XXS (**MTP** head, engram on disk) | 28.73 GB (17.21 + 11.52 engram) | 18.2 GB | **131K** (q8_0 KV) | 3B | MoE (35B total, DeltaNet+QSA) | **86-123 tok/s** decode, 1,460-1,840 tok/s prefill |
 | **Qwen3.8-27B-pi-adapted** (prev default) | UD-Q3_K_XL + **pi LoRA** (**DSpine** draft) | 13.76 GB | 18.3 GB | **160K** (q4_0 KV) | 27B | Dense (hybrid) | ~60-63 tok/s |
 | Qwen3.8-27B (base, no adapter) | UD-Q3_K_XL (**DSpine** draft) | 13.44 GB | 17.8 GB | **120K** (q4_0 KV) | 27B | Dense (hybrid) | **~84 tok/s** |
 | **Qwen3.6-27B** | UD-Q4_K_XL | 17.9 GB | 19.5 GB | **48K** (q8_0 KV) | 27B | Dense (hybrid) | ~20-30 tok/s |
@@ -31,8 +31,8 @@ LFM2.5's tool_selection 0/10 is **genuine** (never calls respond()).
 
 | Model | Completion | Accuracy | Run |
 |---|---|---|---|
-| **Qwen4-35B-A3B (UD-IQ3_XXS)** ⭐ | **150/150 (100%)** | **150/150 (100%)** — every scenario 5/5, at 3-bit and 2.2x faster than Qwen3.8-27B+DSpine; default since 2026-12-10 | 2026-12-10_075412Z |
-| Qwen4-35B-A3B + DFlash2 Q8_0 | **150/150 (100%)** | **150/150 (100%)** — sibling profile; 957.5 s on this run (no Forge-suite win over MTP) | 2026-12-17_151227Z |
+| **Qwen4-35B-A3B + DFlash2 Q8_0** ⭐ | **150/150 (100%)** | **150/150 (100%)** — default since 2026-12-17; 957.5 s; parity with MTP | 2026-12-17_151227Z |
+| Qwen4-35B-A3B (MTP sibling) | **150/150 (100%)** | **150/150 (100%)** — every scenario 5/5, at 3-bit and 2.2x faster than Qwen3.8-27B+DSpine; previous default 2026-12-10 → 2026-12-17 (933.5 s) | 2026-12-10_075412Z |
 | **Inkling-2-Mini (IQ4_NL)** | **150/150 (100%)** | **150/150 (100%)** | 2026-11-22_155839Z |
 | **Qwen3.8-27B (prev default)** | **150/150 (100%)** | **148/150 (99%)** | 2026-08-15_000804Z |
 | **Qwen3.8-27B + DSpine** | **150/150 (100%)** | **149/150 (99%)** | 2026-11-09_081753Z |
@@ -55,8 +55,8 @@ see the note under the table.
 | Qwen3.8-27B (no drafter, DSpine-era control) | 2026-11-09_084814Z | 3846.6 s (64.1 min) | **1.69x** |
 | Qwen3.8-27B + DSpine, 120K q4_0 | 2026-11-09_101147Z | 2030.7 s (33.8 min) | 0.89x |
 | Qwen3.8-27B + DSpine, 98K q8_0 | 2026-11-09_081753Z | 1781.2 s (29.7 min) | 0.78x |
-| **Qwen4-35B-A3B UD-IQ3_XXS, 131K q8_0** | 2026-12-10_075412Z | **933.5 s (15.6 min)** | 0.41x |
-| Qwen4-35B-A3B UD-IQ3_XXS + DFlash2 Q8_0 | 2026-12-17_151227Z | 957.5 s (16.0 min) | 0.42x |
+| **Qwen4-35B-A3B UD-IQ3_XXS + DFlash2 Q8_0** ⭐ | 2026-12-17_151227Z | 957.5 s (16.0 min) | 0.42x |
+| Qwen4-35B-A3B UD-IQ3_XXS (MTP sibling) | 2026-12-10_075412Z | **933.5 s (15.6 min)** | 0.41x |
 | **Inkling 2 Mini IQ4_NL** | 2026-11-22_155839Z | **4172.8 s (69.5 min)** | 1.83x |
 | Qwen3.6-27B UD-Q4_K_XL | 2026-08-07_151927Z | 6958.0 s (116.0 min) | — |
 | Ornith-1.0-9B Q8_0 | 2026-08-08_144837Z | 2731.7 s (45.5 min) | — |
@@ -251,7 +251,7 @@ $LLAMA \
 
 ## Qwen3.8-27B-pi-adapted (previous default — LoRA over Qwen3.8-27B, 160K context)
 
-> Was the default from 2026-11-19 to 2026-12-10. **Qwen4-35B-A3B is the default
+> Was the default from 2026-11-19 to 2026-12-10. **Qwen4-35B-A3B (DFlash2) is the default
 > now** (faster and 150/150 on the eval); this profile remains fully supported.
 
 A **319 MB F16 LoRA** over the `Qwen3.8-27B-UD-Q3_K_XL` base, released 2026-11-06 by
@@ -392,12 +392,16 @@ $LLAMA \
   Only `ggml-org/Inkling-2-Mini-GGUF` is safe on this pin.
 - Sampling: temp 1.0, top_p 1.0, top_k 0, min_p 0.0 (Unsloth run guide).
 
-## Qwen4-35B-A3B (UD-IQ3_XXS — 131K context, MoE, MTP built in) ⭐ DEFAULT
+## Qwen4-35B-A3B (UD-IQ3_XXS, 131K context, MoE) ⭐ DEFAULT (DFlash2)
 
-Default worker since 2026-12-10: **150/150 completion, 150/150 accuracy in
-933.5 s** on the full 150-run Forge eval (`2026-12-10_075412Z`) — every one of
-the 30 scenarios 5/5, 2.18x faster than Qwen3.8-27B+DSpine and 4.47x faster than
-Inkling 2 Mini. The only harness change needed was the reasoning-effort guard.
+Default since 2026-12-17: the `Qwen4-35B-A3B-UD-IQ3_XXS-dflash2` profile
+(target plus the RadixArk DFlash2 Q8_0 drafter). Full 150-run Forge eval:
+**150/150 completion, 150/150 accuracy in 957.5 s** (`2026-12-17_151227Z`) —
+every one of the 30 scenarios 5/5. The MTP sibling
+(`Qwen4-35B-A3B-UD-IQ3_XXS`) was the default from 2026-12-10 to 2026-12-17:
+150/150 completion, 150/150 accuracy in 933.5 s (`2026-12-10_075412Z`), 2.18x
+faster than Qwen3.8-27B+DSpine and 4.47x faster than Inkling 2 Mini. The only
+harness change needed was the reasoning-effort guard.
 
 Released 2026-12-04, Apache-2.0, arch `qwen4exp` (40 layers = 10 blocks of 3 Gated
 DeltaNet + 1 Qwen Sparse Attention; 256 experts, top-8 + 1 shared). Two tables ride
@@ -426,37 +430,40 @@ Context math: 14.2 MB per 1K tokens at q8_0 (the DeltaNet recurrent state is in
 that figure), so 131K ≈ 1.86 GB and ~170K is this quant's ceiling. A 262K window
 would need a 2-bit build (UD-IQ2_M, top-1 88.0 vs 89.96 here) — not downloaded.
 
-### Qwen4 boot command
-
-```bash
-coding-guardrails server start -m Qwen4-35B-A3B-UD-IQ3_XXS
-# equivalent raw llama-server:
-$LLAMA -m ~/.local/share/coding-guardrails/models/Qwen4-35B-A3B-GGUF/UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf \
-  -c 131072 -ngl 99 --jinja --flash-attn auto -ctk q8_0 -ctv q8_0 -np 1 \
-  --lazy-mode on --spec-type draft-mtp --spec-draft-n-max 2 -ub 128
-# download (two shards — the second is the engram, both must sit together):
-coding-guardrails server download Qwen4-35B-A3B-UD-IQ3_XXS
-```
-
-### Qwen4 + DFlash2 drafter (sibling profile, optional)
-
-`Qwen4-35B-A3B-UD-IQ3_XXS-dflash2` swaps the in-GGUF MTP head for the
-RadixArk/Qwen4-35B-A3B-Dflash2 5-layer block drafter (Apache-2.0, 395M params,
-Q8_0 431 MB, block_size 8, `--spec-draft-n-max 7`). It requires llama.cpp main
-≥ `6d44fea7e` (`b13382`, DFlash2 `target_feature_tap` fix) — the `main` pin
-since 2026-12-17. Measured 2026-12-17 on the RTX 3090 Ti (131K q8_0 KV):
-process VRAM 18,600 MiB vs 18,960 for MTP; warmed 256-token code prompt
-~222 tok/s vs ~142-155 MTP (acceptance 0.575, mean accepted 5.0). Full
-150-run Forge eval: 150/150 completion, 150/150 accuracy, 957.5 s — parity
-but no wall-time win on the short-turn Forge workflow; keep the MTP profile
-as default and use DFlash2 for long generation. The published Q8_0
-conversion predates `b13382`, so `download_drafter` verifies its SHA-256 and
-adds `dflash.target_feature_tap=attn_input` (plus `tokenizer.ggml.pre=qwen4`)
-via `server/gguf_kv.py`. Without the tap, acceptance drops to 0.372.
+### Qwen4 default (DFlash2) boot command
 
 ```bash
 coding-guardrails server download Qwen4-35B-A3B-UD-IQ3_XXS-dflash2
 coding-guardrails server start -m Qwen4-35B-A3B-UD-IQ3_XXS-dflash2
+# the default when -m/--model is omitted; equivalent raw llama-server:
+$LLAMA -m ~/.local/share/coding-guardrails/models/Qwen4-35B-A3B-GGUF/UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf \
+  -c 131072 -ngl 99 --jinja --flash-attn auto -ctk q8_0 -ctv q8_0 -np 1 \
+  --lazy-mode on -ub 128 -md ~/.local/share/coding-guardrails/models/Qwen4-35B-A3B-DFlash2-GGUF/dflash2-Qwen4-35B-A3B-Q8_0.gguf \
+  --spec-type draft-dflash2 --spec-draft-n-max 7 --spec-draft-ngl 99 \
+  --spec-draft-type-k q8_0 --spec-draft-type-v q8_0
+```
+
+`Qwen4-35B-A3B-UD-IQ3_XXS-dflash2` uses the RadixArk/Qwen4-35B-A3B-Dflash2
+5-layer block drafter (Apache-2.0, 395M params, Q8_0 431 MB, block_size 8,
+`--spec-draft-n-max 7`). It requires llama.cpp main ≥ `6d44fea7e` (`b13382`,
+DFlash2 `target_feature_tap` fix) — the `main` pin since 2026-12-17. Measured
+2026-12-17 on the RTX 3090 Ti (131K q8_0 KV): process VRAM 18,600 MiB vs
+18,960 for MTP; warmed 256-token code prompt ~222 tok/s vs ~142-155 MTP
+(acceptance 0.575, mean accepted 5.0). Full 150-run Forge eval: 150/150
+completion, 150/150 accuracy, 957.5 s (parity with MTP; the short-turn Forge
+suite favors MTP slightly). The published Q8_0 conversion predates `b13382`,
+so `download_drafter` verifies its SHA-256 and adds
+`dflash.target_feature_tap=attn_input` (plus `tokenizer.ggml.pre=qwen4`) via
+`server/gguf_kv.py`. Without the tap, acceptance drops to 0.372.
+
+### Qwen4 MTP sibling boot command
+
+```bash
+coding-guardrails server download Qwen4-35B-A3B-UD-IQ3_XXS
+coding-guardrails server start -m Qwen4-35B-A3B-UD-IQ3_XXS
+$LLAMA -m ~/.local/share/coding-guardrails/models/Qwen4-35B-A3B-GGUF/UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf \
+  -c 131072 -ngl 99 --jinja --flash-attn auto -ctk q8_0 -ctv q8_0 -np 1 \
+  --lazy-mode on --spec-type draft-mtp --spec-draft-n-max 2 -ub 128
 ```
 
 ### Inkling 2 Mini boot command
