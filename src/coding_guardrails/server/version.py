@@ -48,13 +48,15 @@ BUILDS: dict[str, BuildSpec] = {
     "main": BuildSpec(
         flavor="main",
         repo="https://github.com/ggml-org/llama.cpp.git",
-        commit="74e7f44650e264c311e777cd894e24f9847dc050",
+        commit="6d44fea7edb4770532ca2e11ddb2b9cc37841959",
         note=(
-            "ggml-org master at the Qwen4 merge (#33626, 2026-12-03). Carries "
-            "every arch cg serves (gemma-4 tool-call fix, qwen35/flint/lfm3, "
-            "inkling2_loop incl. the #32704 NVFP4 fix, qwen4exp) and the "
-            "qwen3_coder tool parser update Qwen4's XML args rely on. No "
-            "DSpine: use the 'dspine' flavor for Qwen3.8-27B."
+            "ggml-org master at b13382 (#33695, 2026-12-16): Qwen4-35B-A3B "
+            "DFlash2 target_feature_tap fix (413 commits past the #33626 "
+            "Qwen4 merge, 2026-12-03). Carries every arch cg serves "
+            "(gemma-4 tool-call fix, qwen35/flint/lfm3, inkling2_loop incl. "
+            "the #32704 NVFP4 fix, qwen4exp) and the qwen3_coder tool parser "
+            "update Qwen4's XML args rely on. No DSpine: use the 'dspine' "
+            "flavor for Qwen3.8-27B."
         ),
     ),
     "dspine": BuildSpec(
