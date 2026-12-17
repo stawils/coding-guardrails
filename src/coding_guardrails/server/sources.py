@@ -148,12 +148,25 @@ class DrafterSource:
     n_max: int
     vram_gb: float  # extra VRAM the drafter + verification state costs
     license: str = ""
+    # Raw artifact checksum, checked before any local metadata patch is applied.
+    sha256: str = ""
+    # Metadata keys some published conversions lack but the runtime needs.
+    # Applied in place after download (see server/gguf_kv.py).
+    kv_patch: tuple[tuple[str, str], ...] = ()
 
 
 # Keyed by drafter id (referenced from ModelProfile.drafter).
 # Split GGUF: shard 1 is the model, shard 2 is the 20B n-gram ("engram") table
 # that --lazy-mode reads on demand. Both must sit in the same directory.
 SOURCES["Qwen4-35B-A3B-UD-IQ3_XXS"] = ModelSource(
+    repo_id="unsloth/Qwen4-35B-A3B-GGUF",
+    filename="UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf",
+    license="Apache-2.0",
+    extra_files=("UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00002-of-00002.gguf",),
+)
+# Same target shards; the DFlash2 sibling swaps the in-GGUF MTP head for a
+# 431 MB external drafter (see DRAFTERS).
+SOURCES["Qwen4-35B-A3B-UD-IQ3_XXS-dflash2"] = ModelSource(
     repo_id="unsloth/Qwen4-35B-A3B-GGUF",
     filename="UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf",
     license="Apache-2.0",
@@ -177,6 +190,28 @@ DRAFTERS: dict[str, DrafterSource] = {
         n_max=4,
         vram_gb=1.4,
         license="Apache-2.0",
+    ),
+    # DFlash2 for Qwen4-35B-A3B: 5-layer block drafter from
+    # RadixArk/Qwen4-35B-A3B-Dflash2 (Apache-2.0), Q8_0. MEASURED 2026-12-17
+    # (RTX 3090 Ti, 131072 ctx q8_0 KV): tensor bytes identical to our own
+    # conversion; process VRAM 18,600 MiB vs 18,960 for MTP. Decode on a
+    # warmed 256-token code prompt: ~222 tok/s vs ~142-155 MTP (acceptance
+    # 0.575, mean accepted 5.0). Published conversion predates b13382 and
+    # omits dflash.target_feature_tap (and carries qwen35 pre-tokenizer);
+    # both are patched after download. Without the tap runtime falls back to
+    # layer_input, acceptance drops to 0.372 and decode to ~157 tok/s.
+    "Qwen4-35B-A3B-DFlash2-Q8_0": DrafterSource(
+        repo_id="foobarbif/Qwen4-35B-A3B-DFlash2-GGUF",
+        filename="dflash2-Qwen4-35B-A3B-Q8_0.gguf",
+        spec_type="draft-dflash2",
+        n_max=7,
+        vram_gb=0.4,
+        license="Apache-2.0",
+        sha256="1e439e77bc50babc765e0797434f5b30856005e05d64ad2ce21759bc5409704a",
+        kv_patch=(
+            ("dflash.target_feature_tap", "attn_input"),
+            ("tokenizer.ggml.pre", "qwen4"),
+        ),
     ),
 }
 

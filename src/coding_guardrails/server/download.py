@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from pathlib import Path
 
@@ -54,14 +55,35 @@ def drafter_target_path(drafter_id: str) -> Path:
     return models_dir() / spec.repo_id.split("/")[-1] / spec.filename
 
 
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(8 * 1024 * 1024), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
 def download_drafter(drafter_id: str) -> Path:
-    """Download a drafter GGUF into the cg cache."""
+    """Download a drafter GGUF into the cg cache, applying metadata fixes."""
+    from coding_guardrails.server.gguf_kv import ensure_string_kv, read_string_kv
     from coding_guardrails.server.sources import get_drafter
 
     spec = get_drafter(drafter_id)
     if spec is None:
         raise KeyError(f"no download source registered for drafter {drafter_id!r}.")
-    return _fetch(spec.repo_id, spec.filename, drafter_target_path(drafter_id))
+    path = _fetch(spec.repo_id, spec.filename, drafter_target_path(drafter_id))
+    if spec.kv_patch:
+        current = read_string_kv(path)
+        needs_patch = any(current.get(k) != v for k, v in spec.kv_patch)
+        if needs_patch:
+            if spec.sha256 and _sha256(path) != spec.sha256:
+                raise RuntimeError(
+                    f"drafter {drafter_id!r}: sha256 mismatch for {path}; "
+                    f"expected {spec.sha256}"
+                )
+            ensure_string_kv(path, dict(spec.kv_patch))
+            logger.info("Patched drafter metadata: %s", dict(spec.kv_patch))
+    return path
 
 
 def target_path(profile_name: str) -> Path:

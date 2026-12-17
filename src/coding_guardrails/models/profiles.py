@@ -532,6 +532,34 @@ PROFILES: dict[str, ModelProfile] = {
         llama_build="main",  # qwen4exp landed upstream (#33626); dspine predates it
         reasoning_efforts=("off", "low", "high", "xhigh"),
     ),
+    # Same Qwen4 target with an external DFlash2 drafter (RadixArk 5-layer
+    # block drafter, Q8_0, 431 MB) instead of the in-GGUF MTP head. The MTP
+    # flags must not be repeated here: launcher adds -md + --spec-type
+    # draft-dflash2 from the DRAFTERS entry. MEASURED 2026-12-17: process
+    # VRAM 18,600 MiB vs 18,960 for MTP (smaller because the MTP head is no
+    # longer loaded); warmed decode ~222 vs ~142-155 tok/s on a 256-token
+    # code prompt. Gate = 17.8 target-without-MTP + 0.4 drafter = 18.2.
+    "Qwen4-35B-A3B-UD-IQ3_XXS-dflash2": ModelProfile(
+        name="Qwen4-35B-A3B-UD-IQ3_XXS-dflash2",
+        family="Qwen4",
+        quant="UD-IQ3_XXS + DFlash2 Q8_0",
+        file_size_gb=28.73 + 0.43,
+        vram_required_gb=17.8,  # target shards without MTP head; +0.4 drafter
+        context_tokens=131072,
+        context_budget=110000,
+        architecture="moe",
+        active_params_b=3.0,
+        swe_bench_verified=None,
+        sampling={"temperature": 1.0, "top_k": 20, "top_p": 0.95},
+        boot_flags=["--jinja", "--flash-attn", "auto",
+                    "-ctk", "q8_0", "-ctv", "q8_0", "-np", "1",
+                    "--lazy-mode", "on",
+                    "-ub", "128"],
+        drafter="Qwen4-35B-A3B-DFlash2-Q8_0",
+        spec_n_max=7,  # block_size 8 = anchor + 7 proposals
+        llama_build="main",
+        reasoning_efforts=("off", "low", "high", "xhigh"),
+    ),
 }
 # fmt: on
 
