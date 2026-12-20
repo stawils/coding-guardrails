@@ -4,6 +4,8 @@
 [![CI](https://github.com/stawils/coding-guardrails/actions/workflows/ci.yaml/badge.svg)](https://github.com/stawils/coding-guardrails/actions/workflows/ci.yaml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
 
+![coding-guardrails blocking an out-of-workspace read and the agent recovering](https://raw.githubusercontent.com/stawils/coding-guardrails/main/docs/demo.png)
+
 An OpenAI-compatible proxy between a coding agent and a local LLM. It adds
 tool-call reliability, context compaction, and call-time policy enforcement to
 models that otherwise mis-call tools or execute unsafe commands. It does not
